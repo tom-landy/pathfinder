@@ -1,0 +1,47 @@
+# Region config for East Sussex. The pipeline reads this; adding a county means adding a file like this.
+# Each source has a `checked` block recording the last time someone confirmed the URL answers.
+
+id: east-sussex
+name: East Sussex
+
+sources:
+  osm:
+    url: https://download.geofabrik.de/europe/united-kingdom/england/east-sussex-latest.osm.pbf
+    licence: ODbL 1.0
+    checked:
+      date: 2026-12-12
+      status: unverified  # TLS handshake reset through the cloud session proxy on 6 attempts. Check from a normal network.
+    notes: >
+      The Geofabrik "East Sussex" extract is believed to be the ceremonial county, which includes
+      Brighton and Hove. The ESCC rights of way layer does not cover Brighton and Hove (separate authority). Confirm.
+
+  prow:
+    url: null  # ESCC WFS endpoint. Listed on the council's "About the online rights of way map" page. Not yet read.
+    page: https://www.eastsussex.gov.uk/leisure-tourism/discover-east-sussex/rights-of-way/east-sussex/about-online-rights-of-way-map
+    licence: unconfirmed  # Third party (rowmaps.com) reports OGL v3.0. Must confirm from the council before shipping.
+    refresh: every 6 months
+    checked:
+      date: 2026-12-12
+      status: unverified  # www.eastsussex.gov.uk serves its leaf cert without the Sectigo intermediate (OV R36), so strict TLS clients fail.
+
+  access_land:
+    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/CRoW_Act_2000_Access_Layer/FeatureServer/0
+    licence: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2024."
+    checked:
+      date: 2026-12-12
+      status: ok  # FeatureServer metadata returned, one layer "CRoW Access Land © Natural England".
+
+  national_trails:
+    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/National_Trails_England/FeatureServer/0
+    licence: OGL v3.0 (to confirm from layer metadata)
+    checked:
+      date: 2026-12-12
+      status: ok  # Query returned 14 trails including "South Downs Way". England Coast Path is not in this layer.
+
+  elevation:
+    url: https://api.os.uk/downloads/v1/products/Terrain50/downloads?area=GB&format=ASCII+Grid+and+GML+%28Grid%29&redirect
+    licence: OS OpenData (OGL v3.0). "Contains OS data © Crown copyright and database right"
+    size_bytes: 161706566  # GB-wide only, no per-county download.
+    checked:
+      date: 2026-12-12
+      status: ok  # Downloads API listed the product.

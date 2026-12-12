@@ -1,0 +1,11 @@
+# Pipeline outputs and downloads. Region packs ship as release assets, never in git history.
+pipeline/cache/
+pipeline/out/
+*.sqlite
+*.osm.pbf
+__pycache__/
+.venv/
+# Xcode
+xcuserdata/
+DerivedData/
+.DS_Store
