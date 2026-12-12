@@ -9,3 +9,6 @@ __pycache__/
 xcuserdata/
 DerivedData/
 .DS_Store
+# Swift package builds
+.build/
+.swiftpm/

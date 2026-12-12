@@ -9,10 +9,10 @@ The full product brief and the rules for working on the code are in [CLAUDE.md](
 | Milestone | State |
 |---|---|
 | 1. Pipeline builds the East Sussex pack, check script prints stats and sample routes | Done. First review's fixes applied |
-| 2. Router as a Swift package with unit tests and a benchmark | Not started |
-| 3. Home and Results screens on real data | Not started |
-| 4. Walk screen, WeatherKit, sunset warning | Not started |
-| 5. Attribution, disclaimer, icon, App Store metadata, TestFlight | Not started |
+| 2. Router as a Swift package with unit tests and a benchmark | Done. 26 tests pass; benchmark on the real pack below |
+| 3. Home and Results screens on real data | Written, not yet built in Xcode (no Mac in the build environment) |
+| 4. Walk screen, WeatherKit, sunset warning | Written, not yet built in Xcode |
+| 5. Attribution, disclaimer, icon, App Store metadata, TestFlight | Attribution, disclaimer, privacy manifest and a placeholder icon done. Store metadata and TestFlight not started |
 
 ## Repo layout
 
@@ -31,8 +31,12 @@ pipeline/                 Python data build (see pipeline/README.md)
     elevation.py          OS Terrain 50 sampling and ascent/descent along edges
     pack.py               SQLite schema and writer
   tests/                  Unit tests (standard library unittest)
-app/                      Xcode project (not started)
-fixtures/                 Small graphs for router tests (not started)
+app/                      iOS app (see app/README.md)
+  Pathfinder.xcodeproj    Open this in Xcode
+  Pathfinder/             SwiftUI app sources, assets, privacy manifest; Packs/ holds the region pack (git-ignored)
+  PathfinderRouter/       Swift package: pack reader, A* router, loops, destinations, walk progress, sunset. No UI code
+  scripts/                install-pack.sh (copies the built pack into the app), make_icon.py (placeholder icon)
+fixtures/                 Small test graphs for the router, written by make_fixtures.py
 ```
 
 ## Running the pipeline
