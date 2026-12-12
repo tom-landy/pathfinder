@@ -8,7 +8,7 @@ The full product brief and the rules for working on the code are in [CLAUDE.md](
 
 | Milestone | State |
 |---|---|
-| 1. Pipeline builds the East Sussex pack, check script prints stats and sample routes | Done, ready for review |
+| 1. Pipeline builds the East Sussex pack, check script prints stats and sample routes | Done. First review's fixes applied |
 | 2. Router as a Swift package with unit tests and a benchmark | Not started |
 | 3. Home and Results screens on real data | Not started |
 | 4. Walk screen, WeatherKit, sunset warning | Not started |
@@ -30,6 +30,7 @@ pipeline/                 Python data build (see pipeline/README.md)
     graph.py              Splits ways into edges, matches overlay layers, merges, prunes, finds components
     elevation.py          OS Terrain 50 sampling and ascent/descent along edges
     pack.py               SQLite schema and writer
+  tests/                  Unit tests (standard library unittest)
 app/                      Xcode project (not started)
 fixtures/                 Small graphs for router tests (not started)
 ```
@@ -48,7 +49,14 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - Without `--osm` the build downloads the extract from Geofabrik. Everything else is downloaded and cached in `pipeline/cache/` on the first run (about 170 MB, mostly the GB-wide OS Terrain 50 file).
 - A build takes about 35 seconds. Outputs go to `pipeline/out/`, which is git-ignored. Packs ship as release assets, never in git.
 - `--pavement strict|connectors` overrides the region's pavement rule (see open decisions below).
-- `check.py` writes sample walks from seven towns to `pipeline/out/samples/*.geojson`. Drop them on geojson.io to look at them.
+- `check.py` writes sample walks from seven towns to `pipeline/out/samples/*.geojson`. Drop them on geojson.io to look at them. `--strict` tries the app's "pavements only" mode by skipping roads without a pavement.
+
+Tests (no extra dependencies, about a second):
+
+```bash
+cd pipeline
+.venv/bin/python -m unittest discover -s tests -t .
+```
 
 ## Data sources (East Sussex)
 
@@ -65,54 +73,56 @@ Exact URLs, attribution text and what was seen when each was last checked are in
 
 ## Region pack schema
 
-SQLite, about 5.5 MB for East Sussex (budget 40 MB). Full schema with comments in `pipeline/pathfinder_pipeline/pack.py`.
+SQLite, about 8 MB for East Sussex (budget 40 MB). Full schema with comments in `pipeline/pathfinder_pipeline/pack.py`.
 
 - `nodes(id, lat, lon, elevation)`: ids are dense 0..N-1 so the app can use arrays.
-- `edges(from_node, to_node, length_m, ascent_m, descent_m, road_class, surface, is_road, is_steps, is_prow, prow_type, is_access_land, is_trail, is_coast, stiles, gates, geom)`: ascent and descent are for travel from `from_node` to `to_node`. `geom` is an encoded polyline (precision 5).
-- `pois(type, name, lat, lon, node_id, snap_m, opening_hours, osm)`: cafés, pubs, toilets, benches, viewpoints, car parks, stations, bus stops, stiles, gates. `opening_hours` is the raw OSM value.
-- `meta(key, value)`: build date, OSM timestamp, attributions, licences.
+- `edges(from_node, to_node, length_m, ascent_m, descent_m, road_class, surface, is_road, is_steps, is_prow, prow_type, is_access_land, is_trail, is_coast, stiles, gates, geom)`:
+  - ascent and descent are for travel from `from_node` to `to_node`; going the other way they swap.
+  - `road_class`: 0 path, 1 quiet road with pavement, 2 busier road with pavement, 3 short lane without pavement, 4 short stretch of fast road without pavement.
+  - `geom` is an encoded polyline (precision 5).
+- `pois(type, name, lat, lon, node_id, snap_m, opening_hours, osm)`: cafés, pubs, toilets, benches, viewpoints, car parks, stations, bus stops, plus stiles and gates that sit on a graph edge. Destination POIs are pinned into the graph, so `node_id` is the point on the path nearest the POI. `opening_hours` is the raw OSM value.
+- `meta(key, value)`: build date, OSM timestamp, pavement rule and caps, attributions, licences.
 
-## Current East Sussex build (strict pavement rule)
+## Current East Sussex build
 
-From `pipeline/out/east-sussex-report.json`:
+From `pipeline/out/east-sussex-report.json`, connectors rule:
 
-- 42,092 nodes, 51,504 edges, 6,165 km, 13,594 POIs, 5.5 MB.
-- 2,737 km of edges are rights of way (2,029 km footpath, 592 km bridleway, 49 km restricted byway, 66 km byway open to all traffic).
-- 3,693 separate networks. The largest is 1,946 km.
+- 65,754 nodes, 80,816 edges, 8,050 km, 10,609 POIs, 8.1 MB. Build takes about 50 seconds.
+- 3,007 km of edges are rights of way (2,247 km footpath, 633 km bridleway, 53 km restricted byway, 75 km byway open to all traffic).
+- 1,337 km of lanes without a pavement and 69 km of fast road without a pavement, all in short stretches between junctions.
+- The largest connected network is 6,736 km, and holds 2,488 km of the council's 3,544 km of rights of way.
+- 438 km of council rights of way have nothing walkable in OSM near them. 645 km of tracks have no right of way, no access land and no foot tag.
 
 ## Decisions made so far, and why
 
-- **Matching overlays.** Council rights of way are matched to OSM edges if 70% of points sampled every 10 m along the edge lie within 20 m of a council path. Tested against East Sussex: 64% of council path length is within 5 m of an OSM way, 80% within 10 m, 88% within 20 m. The council data is drawn for 1:10,000 maps, so the 10 m in the original brief was too tight.
-- **Projection.** All matching runs in a local transverse Mercator projection built directly from WGS84. Going through British National Grid without the OSTN15 grid file can be a few metres out, which matters at a 20 m tolerance.
-- **Rights of way on private tracks.** An OSM way with `designation=public_footpath` (or bridleway etc.) counts as open on foot even if it says `access=private`.
-- **Elevation.** Sampled every 15 m along each edge, with a 1 m threshold so noise doesn't add up to fake climb. Terrain 50 is a 50 m grid and smooths short steep slopes. The Environment Agency 1 m LIDAR is the planned replacement for England; its web service rate limits (HTTP 429), so it needs their 5 km tile downloads.
-- **Clean-up.** Chains of edges with the same attributes are merged. Dead ends under 20 m with no stile or gate are dropped. Networks under 1 km in total are dropped.
+- **Pavement rule: connectors.** Strict "pavements only" split the county into 3,693 pieces, left 704 km of rights of way in the main network and cut Rye off. Connectors keep short lanes without pavements (capped by length) and store them as road classes 3 and 4, so the app can still offer strict mode at runtime. Each fast-road cap was tested: 100 m or 150 m for fast tertiary roads cuts the main network from 6,736 km to about 4,800 km, because one 150 to 200 m stretch joins two halves of the county.
+- **Matching overlays.** Council rights of way are matched to OSM edges when 70% of points sampled every 10 m along the edge lie within 20 m of a council path that runs along the edge (points near a line that only crosses the edge don't count). Tested against East Sussex: 64% of council path length is within 5 m of an OSM way, 80% within 10 m, 88% within 20 m. The council data is drawn for 1:10,000 maps, so the 10 m in the original brief was too tight. An edge that is part footpath, part bridleway takes the longer type.
+- **Council paths missing from OSM are not added.** Their position is only good to tens of metres, and joining them up could send people across hedges, ditches or railways.
+- **Projection.** All matching runs in a local transverse Mercator projection built directly from WGS84. Going through British National Grid without the OSTN15 grid file can be a couple of metres out.
+- **Rights of way on private tracks.** A way with `designation=public_footpath` (or bridleway etc.) counts as open on foot even if it says `access=private`.
+- **Barriers.** Locked or private gates and fences without foot access cut the graph. Stiles and gates on a junction are counted on the path, not the road.
+- **POIs.** Destination POIs are pinned onto the nearest edge (up to 200 m away) before clean-up, so routes end beside them and merging or pruning can't remove them.
+- **Elevation.** Sampled every 15 m along each final edge. Ascent and descent come from a Douglas-Peucker simplified height profile (1 m tolerance), so noise is ignored, gentle steady climbs are kept, and ascent minus descent always equals the height difference between the ends. Terrain 50 is a 50 m grid and smooths short steep slopes; the Environment Agency 1 m LIDAR is the planned replacement for England.
+- **Clean-up order.** Merge, drop over-long connector lanes, pin POIs, count barriers, prune dead ends under 20 m (repeatedly), merge again, drop networks under 1 km, add elevation, simplify.
+- **Unnamed cafés, pubs and stations** stay in the pack but are not offered as destinations.
 
-## Open decisions
+## Open questions
 
-1. **Pavement rule.** CLAUDE.md says roads are only used where there is a pavement (`strict`). In rural East Sussex this cuts the network apart, because country lanes without pavements join most footpaths together. The `connectors` option also allows quiet lanes without a pavement for up to 400 m between junctions, at 6 times the routing cost of a footpath, and reports the metres used so the app can warn.
-
-   | | strict | connectors |
-   |---|---|---|
-   | Largest network you can walk across | 1,946 km | 7,706 km |
-   | Council rights of way in that network | 704 of 3,544 km | 2,695 km |
-   | Rye | No network within ~2 km | Routes found |
-   | Pack size | 5.5 MB | 9.1 MB |
-
-   The region config is set to `strict` until this is decided.
-2. **Rights of way missing from OSM.** About 650 council paths (roughly 300 km) have no OSM way near them. They could be added to the graph from the council geometry, accepting positions that are only accurate to tens of metres.
-3. **Unnamed destinations.** Some cafés and pubs have no name in OSM. The app should probably not offer them as destinations.
+1. **Tracks.** 645 km of `highway=track` has no right of way, no access land and no foot tag. Many will be private farm tracks. Options: a routing penalty, or leaving them out unless they link two rights of way.
+2. **LIDAR.** Wire up the Environment Agency 5 km tile downloads, and enable the OSTN15 grid in pyproj before sampling 1 m data.
+3. **Per-route caps** on road without a pavement (1 km total, 400 m in one stretch) are in `check.py`; check them against real walks before the Swift router copies them.
 
 ## Things a reviewer should look at
 
-- `osm.py` `classify_way`: the walking rules. This decides what is in the graph.
-- `graph.py` `split_ways` and `merge_degree_two`: graph topology, stile and gate counting, and ascent/descent when an edge is reversed during a merge.
-- `graph.py` `match_lines` and `match_polygons`: overlay matching thresholds.
-- `elevation.py` `grid_ref` and `Terrain50.sample`: OS grid letters, tile placement and bilinear sampling (cell centres are assumed to be half a cell in from the lower-left corner).
-- `build.py` `prow_reach`: the report that says where the council's rights of way end up.
+- `osm.py` `classify_way` and `barrier_kind`: the walking rules. This decides what is in the graph.
+- `graph.py` `split_ways`, `pin_points` and `merge_degree_two`: graph topology, blocked barriers, POI pinning and loops.
+- `graph.py` `match_lines`: overlay matching and the alignment check.
+- `graph.py` `climb` and `dp_indices`: ascent and descent.
+- `elevation.py`: OS grid letters, tile placement and bilinear sampling (cell centres are half a cell in from the lower-left corner).
+- `build.py` `main`: the order of the clean-up steps.
 - `check.py` is a Python sketch of the router for checking data by eye, not the product router. The real one will be Swift (milestone 2).
 
-Known gaps: there are no automated tests for the pipeline yet, the dead-end pruning can drop a short spur that leads to a POI (the POI then snaps to the next node), and the ArcGIS reader assumes each layer has an `OBJECTID` field.
+Known gaps: multipolygon relations (some large car parks and stations) are skipped as POIs. `prow_reach` works on proximity, so it slightly over-credits the main network where a path crosses it.
 
 ## Licences and legal text
 
