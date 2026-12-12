@@ -2,7 +2,7 @@
 osmium==4.4.0
 shapely==2.2.0
 pyproj==3.8.0
-rasterio==1.5.2
+rasterio==1.5.2  # not used yet: staged for the Environment Agency LIDAR GeoTIFF tiles
 PyYAML==6.0.4
 requests==2.34.2
 numpy==2.5.5

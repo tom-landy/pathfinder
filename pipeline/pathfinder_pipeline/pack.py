@@ -19,7 +19,9 @@ CREATE TABLE edges (
   length_m REAL NOT NULL,
   ascent_m REAL NOT NULL,          -- going from_node -> to_node
   descent_m REAL NOT NULL,         -- going from_node -> to_node (equals ascent the other way)
-  road_class INTEGER NOT NULL,     -- 0 path, 1 quiet road with pavement, 2 busier road with pavement, 3 short lane without pavement (connectors rule only)
+  road_class INTEGER NOT NULL,     -- 0 path, 1 quiet road with pavement, 2 busier road with pavement,
+                                   -- 3 short lane without pavement, 4 short stretch of fast road (national limit or
+                                   -- 50 mph+) without pavement. 3 and 4 exist only in connectors builds.
   surface INTEGER NOT NULL,        -- 0 unknown, 1 paved, 2 unpaved
   is_road INTEGER NOT NULL,
   is_steps INTEGER NOT NULL,
@@ -35,6 +37,7 @@ CREATE TABLE edges (
 CREATE TABLE pois (
   id INTEGER PRIMARY KEY,
   type TEXT NOT NULL,              -- cafe, pub, toilets, bench, viewpoint, car_park, station, bus_stop, stile, gate
+                                   -- stiles and gates are only those on a graph edge
   name TEXT,
   lat REAL NOT NULL,
   lon REAL NOT NULL,
@@ -65,10 +68,12 @@ def encode_polyline(coords, precision=5) -> str:
 
 
 def write(path: str, nodes, edges, pois, meta: dict):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if os.path.exists(path):
-        os.remove(path)
-    db = sqlite3.connect(path)
+    """Write the pack to path.part, then move it into place, so a failed build never leaves a half pack."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".part"
+    if os.path.exists(tmp):
+        os.remove(tmp)
+    db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
     db.executemany("INSERT INTO nodes VALUES (?,?,?,?)", nodes)
     db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", edges)
@@ -79,3 +84,4 @@ def write(path: str, nodes, edges, pois, meta: dict):
     db.commit()
     db.execute("VACUUM")
     db.close()
+    os.replace(tmp, path)

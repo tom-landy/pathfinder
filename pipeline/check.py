@@ -27,7 +27,12 @@ SAMPLES = [
     ("forest-row", 51.0640, 0.0310),
 ]
 
-FACTOR = {0: 1.0, 1: 1.5, 2: 2.0, 3: 6.0}  # road_class -> cost factor
+FACTOR = {0: 1.0, 1: 1.5, 2: 2.0, 3: 6.0, 4: 10.0}  # road_class -> cost factor
+NO_PAVEMENT = {3, 4}
+# Per-route caps on road without a pavement. Without them, short connectors can be chained into a long road walk.
+MAX_NO_PAVEMENT_M = 1000
+MAX_NO_PAVEMENT_RUN_M = 400
+NAMED_ONLY = {"cafe", "pub", "station"}  # unnamed ones are not offered as destinations
 PACE_KMH = 5.0
 REUSE = 8.0  # cost multiplier for an edge already used in this walk
 
@@ -74,7 +79,7 @@ def minutes(length_m, ascent_m, pace=PACE_KMH):
 
 
 class Graph:
-    def __init__(self, db):
+    def __init__(self, db, strict=False):
         self.lat, self.lon = [], []
         for _id, lat, lon in db.execute("SELECT id, lat, lon FROM nodes ORDER BY id"):
             self.lat.append(lat)
@@ -87,6 +92,8 @@ class Graph:
             eid, a, b, length, asc, desc, rc, prow, acc, trail, coast, stiles, gates, geom = row
             self.edges.append(dict(a=a, b=b, length=length, asc=asc, desc=desc, rc=rc, prow=prow, acc=acc,
                                    trail=trail, coast=coast, stiles=stiles, gates=gates, geom=geom))
+            if strict and rc in NO_PAVEMENT:
+                continue  # the app's runtime strict mode: no roads without a pavement
             cost = length * FACTOR[rc]
             self.adj[a].append((b, eid, cost))
             self.adj[b].append((a, eid, cost))
@@ -107,12 +114,19 @@ class Graph:
             c += 1
         self.comp_size = collections.Counter(self.comp)
         self.cell = 0.004
+        mid_lat = (min(self.lat) + max(self.lat)) / 2 if n else 0.0
+        # Smallest cell side in metres (longitude cells are narrower than latitude cells in the UK).
+        self.cell_min_m = self.cell * 111320 * min(1.0, math.cos(math.radians(mid_lat)))
         self.grid = collections.defaultdict(list)
         for i in range(n):
-            self.grid[(int(self.lat[i] / self.cell), int(self.lon[i] / self.cell))].append(i)
+            self.grid[self._cell(self.lat[i], self.lon[i])].append(i)
+
+    def _cell(self, lat, lon):
+        # floor, not int(): int() truncates towards zero and merges the cells either side of lon 0 (Lewes).
+        return math.floor(lat / self.cell), math.floor(lon / self.cell)
 
     def nearest(self, lat, lon, comp=None, min_comp_size=None):
-        ci, cj = int(lat / self.cell), int(lon / self.cell)
+        ci, cj = self._cell(lat, lon)
         best, bd = None, 1e18
         for r in range(0, 8):
             for di in range(-r, r + 1):
@@ -127,7 +141,8 @@ class Graph:
                         d = hav(lat, lon, self.lat[i], self.lon[i])
                         if d < bd:
                             best, bd = i, d
-            if best is not None and r >= 1:
+            # Anything in ring r+1 or beyond is at least r cell widths away.
+            if best is not None and bd <= r * self.cell_min_m:
                 return best, bd
         return best, bd
 
@@ -162,6 +177,7 @@ class Graph:
 
     def summarise(self, legs):
         length = asc = prow = off = coast = trail = nopave = 0.0
+        run = longest_run = 0.0
         stiles = gates = 0
         seen = collections.Counter()
         coords = []
@@ -175,7 +191,12 @@ class Graph:
             off += e["length"] * (e["rc"] == 0)
             coast += e["length"] * e["coast"]
             trail += e["length"] * e["trail"]
-            nopave += e["length"] * (e["rc"] == 3)
+            if e["rc"] in NO_PAVEMENT:
+                nopave += e["length"]
+                run += e["length"]
+                longest_run = max(longest_run, run)
+            else:
+                run = 0.0
             stiles += e["stiles"]
             gates += e["gates"]
             c = decode_polyline(e["geom"])
@@ -185,7 +206,8 @@ class Graph:
         L = max(length, 1)
         return dict(distance_km=round(length / 1000, 2), minutes=round(minutes(length, asc)), ascent_m=round(asc),
                     offroad_pct=round(100 * off / L), prow_pct=round(100 * prow / L), coast_pct=round(100 * coast / L),
-                    trail_pct=round(100 * trail / L), no_pavement_m=round(nopave), stiles=stiles, gates=gates,
+                    trail_pct=round(100 * trail / L), no_pavement_m=round(nopave),
+                    no_pavement_run_m=round(longest_run), stiles=stiles, gates=gates,
                     overlap_pct=round(100 * overlap / L)), coords, set(seen)
 
 
@@ -205,9 +227,15 @@ def score(s, target):
     return 3 * err + 2 * s["overlap_pct"] / 100 - s["offroad_pct"] / 100 + s["no_pavement_m"] / 5000
 
 
+def acceptable(s):
+    return s["no_pavement_m"] <= MAX_NO_PAVEMENT_M and s["no_pavement_run_m"] <= MAX_NO_PAVEMENT_RUN_M
+
+
 def pick(cands, k=3):
     out = []
     for sc, s, coords, eset, extra in sorted(cands, key=lambda c: c[0]):
+        if not acceptable(s):
+            continue
         if all(len(eset & o[3]) / max(1, len(eset | o[3])) < 0.5 for o in out):
             out.append((sc, s, coords, eset, extra))
         if len(out) == k:
@@ -249,7 +277,7 @@ def destinations(g, db, start, target_min, kinds=("cafe", "pub")):
     q = f"SELECT name, type, node_id, lat, lon FROM pois WHERE type IN ({','.join('?' * len(kinds))})"
     pois = []
     for name, typ, node, lat, lon in db.execute(q, kinds):
-        if g.comp[node] != g.comp[start]:
+        if g.comp[node] != g.comp[start] or (typ in NAMED_ONLY and not name):
             continue
         L = hav(g.lat[start], g.lon[start], lat, lon)
         if 300 < L < D / k:
@@ -263,18 +291,27 @@ def destinations(g, db, start, target_min, kinds=("cafe", "pub")):
         s, coords, eset = g.summarise(direct)
         cands.append((score(s, target_min), s, coords, eset, {"to": name or typ, "type": typ, "via": "direct"}))
         if s["minutes"] < 0.85 * target_min:
-            h2 = (D / (2 * k)) ** 2 - (L / 2) ** 2
-            if h2 > 0:
-                mlat, mlon = (g.lat[start] + lat) / 2, (g.lon[start] + lon) / 2
-                brg = math.degrees(math.atan2((lon - g.lon[start]) * math.cos(math.radians(lat)), lat - g.lat[start]))
-                for side in (90, -90):
+            mlat, mlon = (g.lat[start] + lat) / 2, (g.lon[start] + lon) / 2
+            brg = math.degrees(math.atan2((lon - g.lon[start]) * math.cos(math.radians(lat)), lat - g.lat[start]))
+            for side in (90, -90):
+                # Aim for distance D, then once more with D rescaled by how far the first try missed
+                # (hills add Naismith minutes that a distance target can't see).
+                want = D
+                for _ in range(2):
+                    h2 = (want / (2 * k)) ** 2 - (L / 2) ** 2
+                    if h2 <= 0:
+                        break
                     wlat, wlon = offset(mlat, mlon, brg + side, math.sqrt(h2))
                     w, _ = g.nearest(wlat, wlon, comp=g.comp[start])
                     legs = route_via(g, [start, w, node]) if w is not None else None
-                    if legs:
-                        s, coords, eset = g.summarise(legs)
-                        cands.append((score(s, target_min), s, coords, eset,
-                                      {"to": name or typ, "type": typ, "via": "detour"}))
+                    if not legs:
+                        break
+                    s2, coords, eset = g.summarise(legs)
+                    cands.append((score(s2, target_min), s2, coords, eset,
+                                  {"to": name or typ, "type": typ, "via": "detour"}))
+                    if abs(s2["minutes"] - target_min) / target_min <= 0.1:
+                        break
+                    want *= target_min / max(s2["minutes"], 1)
     return pick(cands)
 
 
@@ -283,7 +320,8 @@ def stats(db):
     n_nodes, = q("SELECT COUNT(*) FROM nodes")
     n_edges, km = q("SELECT COUNT(*), SUM(length_m)/1000 FROM edges")
     print(f"nodes {n_nodes:,}  edges {n_edges:,}  total {km:,.0f} km")
-    names = {0: "path", 1: "quiet road + pavement", 2: "busier road + pavement", 3: "lane, no pavement"}
+    names = {0: "path", 1: "quiet road + pavement", 2: "busier road + pavement", 3: "lane, no pavement",
+             4: "fast road, no pavement"}
     for rc, k in db.execute("SELECT road_class, SUM(length_m)/1000 FROM edges GROUP BY road_class"):
         print(f"  {names[rc]:<24} {k:8,.0f} km  {100 * k / km:4.1f}%")
     for col in ("is_prow", "is_access_land", "is_trail", "is_coast"):
@@ -304,12 +342,13 @@ def main():
     ap.add_argument("pack")
     ap.add_argument("--samples", default=None, help="folder for GeoJSON samples (default: next to the pack)")
     ap.add_argument("--minutes", default="60,120")
+    ap.add_argument("--strict", action="store_true", help="skip roads without a pavement (road_class 3 and 4)")
     args = ap.parse_args()
     db = sqlite3.connect(args.pack)
     print(f"== {args.pack} ({os.path.getsize(args.pack) / 1e6:.1f} MB)")
     stats(db)
     t0 = time.time()
-    g = Graph(db)
+    g = Graph(db, strict=args.strict)
     print(f"graph loaded in {time.time() - t0:.1f}s, {len(set(g.comp))} components")
     out_dir = args.samples or os.path.join(os.path.dirname(args.pack), "samples")
     os.makedirs(out_dir, exist_ok=True)
@@ -332,7 +371,8 @@ def main():
                 for rank, (sc, s, coords, _e, extra) in enumerate(res, 1):
                     print(f"  #{rank} {s['distance_km']:5.2f} km {s['minutes']:4d} min asc {s['ascent_m']:4d} m  "
                           f"off-road {s['offroad_pct']:3d}%  prow {s['prow_pct']:3d}%  coast {s['coast_pct']:3d}%  "
-                          f"overlap {s['overlap_pct']:2d}%  no-pavement {s['no_pavement_m']:4d} m  "
+                          f"overlap {s['overlap_pct']:2d}%  no-pavement {s['no_pavement_m']:4d} m "
+                          f"(run {s['no_pavement_run_m']} m)  "
                           f"stiles {s['stiles']} gates {s['gates']}  {extra}")
                     feats.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": coords},
                                   "properties": dict(s, rank=rank, **extra)})

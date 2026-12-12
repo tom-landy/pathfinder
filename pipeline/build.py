@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as dt
+import re
 import hashlib
 import json
 import os
@@ -25,6 +26,9 @@ from pathfinder_pipeline import graph as G
 from pathfinder_pipeline import osm as O
 from pathfinder_pipeline import pack, sources
 from pathfinder_pipeline.elevation import Terrain50
+
+# Points of interest worth pinning into the graph. Stiles and gates are barriers and come from the edges.
+PIN_TYPES = {"cafe", "pub", "toilets", "bench", "viewpoint", "car_park", "station", "bus_stop"}
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -42,29 +46,32 @@ def sha256(path):
     return h.hexdigest()
 
 
-def load_layer(layer, region, cache, refresh):
-    """Return a list of shapely geometries (WGS84) and a parallel list of values."""
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def load_layer(layer, region, cache, refresh, unknown):
+    """Return shapely geometries (WGS84), a parallel list of values, and the cached file path."""
     fmt = layer["format"]
-    slug = layer["name"].lower().replace(" ", "_").replace("/", "_")
     if fmt == "rowmaps_zip":
-        path = sources.download(layer["url"], os.path.join(cache, slug + ".zip"), refresh)
+        path = sources.download(layer["url"], os.path.join(cache, slug(layer["name"]) + ".zip"), refresh)
         geoms, vals = [], []
-        for g, t in sources.read_rowmaps_zip(path):
+        for g, t in sources.read_rowmaps_zip(path, unknown):
             geoms.append(g)
             vals.append(t)
         return geoms, vals, path
     if fmt == "arcgis":
-        path = sources.fetch_arcgis(layer["url"], region["bbox"], os.path.join(cache, slug + ".geojson"), refresh)
+        path = sources.fetch_arcgis(layer["url"], region["bbox"], os.path.join(cache, slug(layer["name"]) + ".geojson"),
+                                    refresh)
         geoms = [g for g, _ in sources.read_geojson(path)]
-        return geoms, [True] * len(geoms), path
+        return geoms, [1] * len(geoms), path
     raise ValueError(f"unknown layer format {fmt}")
 
 
 def explode_lines(geoms, vals):
     out_g, out_v = [], []
     for g, v in zip(geoms, vals):
-        parts = getattr(g, "geoms", [g])
-        for p in parts:
+        for p in getattr(g, "geoms", [g]):
             if p.geom_type == "LineString" and len(p.coords) >= 2:
                 out_g.append(p)
                 out_v.append(v)
@@ -76,12 +83,20 @@ def explode_polys(geoms):
     for g in geoms:
         for p in getattr(g, "geoms", [g]):
             if p.geom_type == "Polygon":
-                out.append(shapely.make_valid(p) if not p.is_valid else p)
+                out.append(p if p.is_valid else shapely.make_valid(p))
     return out
 
 
 def prow_reach(prow_xy, kept_edges, comp_of_edge, dropped_edges, no_pave_xy, tol=10.0, step=20.0):
-    """Where do council rights of way end up? Length in km by outcome."""
+    """Where do council rights of way end up? Length in km by outcome.
+
+    Proximity only, so it slightly over-credits the main network where a path crosses it, and pruned
+    short dead ends count as not in the graph.
+    """
+    names = ["main_network", "small_network_kept", "small_network_dropped", "only_road_without_pavement",
+             "not_in_osm_walking_graph"]
+    if not prow_xy:
+        return {n: 0.0 for n in names}
     pts, wts = [], []
     for line in prow_xy:
         p = G.sample_points(np.asarray(line.coords), step)
@@ -90,27 +105,24 @@ def prow_reach(prow_xy, kept_edges, comp_of_edge, dropped_edges, no_pave_xy, tol
     pts = np.vstack(pts)
     wts = np.concatenate(wts)
     P = shapely.points(pts)
-    outcome = np.full(len(pts), 4)  # 4 = nothing walkable in OSM
+    outcome = np.full(len(pts), 4)
 
     def near(lines):
-        if not lines:
-            return np.zeros(len(pts), dtype=bool)
-        pi, _ = STRtree(lines).query(P, predicate="dwithin", distance=tol)
         m = np.zeros(len(pts), dtype=bool)
-        m[pi] = True
+        if lines:
+            pi, _ = STRtree(lines).query(P, predicate="dwithin", distance=tol)
+            m[pi] = True
         return m
 
-    no_pave = near(no_pave_xy)
-    outcome[no_pave] = 3
-    dropped = near([shapely.LineString(e.xy) for e in dropped_edges])
-    outcome[dropped] = 2
-    main_lines = [shapely.LineString(e.xy) for e, c in zip(kept_edges, comp_of_edge) if c == 0]
-    other_lines = [shapely.LineString(e.xy) for e, c in zip(kept_edges, comp_of_edge) if c != 0]
-    outcome[near(other_lines)] = 1
-    outcome[near(main_lines)] = 0
-    names = ["main_network", "small_network_kept", "small_network_dropped", "only_road_without_pavement",
-             "not_in_osm_walking_graph"]
+    outcome[near(no_pave_xy)] = 3
+    outcome[near([shapely.LineString(e.xy) for e in dropped_edges])] = 2
+    outcome[near([shapely.LineString(e.xy) for e, c in zip(kept_edges, comp_of_edge) if c != 0])] = 1
+    outcome[near([shapely.LineString(e.xy) for e, c in zip(kept_edges, comp_of_edge) if c == 0])] = 0
     return {names[i]: round(float(wts[outcome == i].sum()) / 1000, 1) for i in range(5)}
+
+
+def km(edges):
+    return round(sum(e.length_m for e in edges) / 1000, 1)
 
 
 def main():
@@ -129,42 +141,49 @@ def main():
     shared = os.path.join(HERE, "cache", "gb")
     os.makedirs(cache, exist_ok=True)
     bbox = region["bbox"]
-    build_cfg = region.get("build", {})
-    min_component_m = build_cfg.get("min_component_m", 1000)
-    pavement_rule = args.pavement or build_cfg.get("pavement_rule", "strict")
-    connector_max_m = build_cfg.get("connector_max_m", 400)
+    cfg = region.get("build", {})
+    min_component_m = cfg.get("min_component_m", 1000)
+    pavement_rule = args.pavement or cfg.get("pavement_rule", "strict")
+    lane_caps = {O.LANE_OTHER: cfg.get("connector_max_m", 400),
+                 O.LANE_TERTIARY: cfg.get("connector_max_tertiary_m", 200),
+                 O.LANE_TERTIARY_FAST: cfg.get("connector_max_tertiary_fast_m", 200)}
+    poi_max_m = cfg.get("poi_snap_max_m", 200)
     report = {"region": region["id"], "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-              "pavement_rule": pavement_rule, "connector_max_m": connector_max_m}
+              "pavement_rule": pavement_rule, "connector_caps_m": lane_caps}
 
     # OSM
     osm_path = args.osm or sources.download(region["osm"]["url"], os.path.join(cache, "extract.osm.pbf"), args.refresh)
     log(f"reading OSM {osm_path}")
     data = O.read(osm_path, connectors=pavement_rule == "connectors")
-    report["osm"] = dict(data.header, sha256=sha256(osm_path), ways_walkable=len(data.ways))
     excl = collections.Counter()
     for (reason, hw), n in data.excluded.items():
         excl[f"{reason}:{hw}"] += n
-    report["osm"]["ways_excluded"] = dict(sorted(excl.items(), key=lambda kv: -kv[1]))
+    report["osm"] = dict(data.header, sha256=sha256(osm_path), ways_walkable=len(data.ways),
+                         barriers=dict(collections.Counter(data.barrier_nodes.values())),
+                         ways_excluded=dict(sorted(excl.items(), key=lambda kv: -kv[1])))
     log(f"{len(data.ways)} walkable ways, {len(data.pois)} POIs, {len(data.no_pavement_roads)} roads left out for no pavement")
 
+    ids = G.NodeIds()
     proj = G.Projector(bbox)
-    edges = G.split_ways(data)
+    edges = G.split_ways(data, ids)
     G.project_edges(edges, proj)
-    log(f"{len(edges)} raw edges, {sum(e.length_m for e in edges) / 1000:.0f} km")
+    log(f"{len(edges)} raw edges, {km(edges):.0f} km")
 
     # Overlays
     report["layers"] = {}
     prow_lines_xy = []
+    unknown_codes = collections.Counter()
     for layer in region.get("layers", []):
         log(f"layer {layer['role']}: {layer['name']}")
-        geoms, vals, path = load_layer(layer, region, cache, args.refresh)
-        report["layers"][layer["name"]] = {"features": len(geoms), "sha256": sha256(path)}
+        geoms, vals, path = load_layer(layer, region, cache, args.refresh, unknown_codes)
+        info = report["layers"][layer["name"]] = {"features": len(geoms), "sha256": sha256(path)}
         role = layer["role"]
         if role == "access_land":
             polys = [proj.geom(p) for p in explode_polys(geoms)]
             hits = G.match_polygons(edges, polys)
             for e, h in zip(edges, hits):
                 e.is_access_land = e.is_access_land or bool(h)
+            info["edges_matched"] = int(sum(hits))
             continue
         lines, lvals = explode_lines(geoms, vals)
         lines_xy = [proj.geom(l) for l in lines]
@@ -180,41 +199,50 @@ def main():
                 e.is_trail = True
             elif role == "coast":
                 e.is_coast = True
-        report["layers"][layer["name"]]["edges_matched"] = sum(h is not None for h in hits)
+        info["edges_matched"] = sum(h is not None for h in hits)
+    if unknown_codes:
+        report["prow_unknown_type_codes"] = dict(unknown_codes)
 
-    # Elevation
-    node_z = {}
-    for src in region.get("elevation", []):
-        if src["format"] != "os_terrain50_zip":
-            continue
-        zpath = sources.download(src["url"], os.path.join(shared if src.get("cache_shared") else cache,
-                                                         "terr50_gagg_gb.zip"), args.refresh)
-        log("elevation: OS Terrain 50")
-        dem = Terrain50(zpath, bbox)
-        report["elevation"] = {"source": src["name"], "tiles": dem.tiles_loaded}
-        G.add_elevation(edges, dem, node_z)
-        break
+    # Tracks with no sign that walkers may use them: often private farm tracks in England and Wales.
+    tracks = [e for e in edges if e.highway == "track"]
+    report["tracks_km"] = {
+        "total": km(tracks),
+        "no_prow_no_access_land_no_foot_tag": km([e for e in tracks if e.prow_type == 0 and not e.is_access_land
+                                                   and not e.foot_tagged]),
+    }
 
-    # Graph clean-up
+    # Clean-up, part 1: merge, then drop connector lanes longer than their cap.
     edges = G.merge_degree_two(edges)
-    log(f"{len(edges)} edges after merging")
     if pavement_rule == "connectors":
-        long_lanes = [e for e in edges if e.road_class == O.NO_PAVEMENT and e.length_m > connector_max_m]
-        data.no_pavement_roads.extend(e.coords for e in long_lanes)
-        edges = [e for e in edges if not (e.road_class == O.NO_PAVEMENT and e.length_m > connector_max_m)]
+        def over(e):
+            return e.road_class in O.NO_PAVEMENT_CLASSES and e.length_m > lane_caps[e.lane]
+        too_long = [e for e in edges if over(e)]
+        data.no_pavement_roads.extend(e.coords for e in too_long)
+        edges = [e for e in edges if not over(e)]
         conn = [e for e in edges if e.road_class == O.NO_PAVEMENT]
-        report["connectors"] = {"kept": len(conn), "kept_km": round(sum(e.length_m for e in conn) / 1000, 1),
-                                "dropped_longer_than_max": len(long_lanes)}
+        fast = [e for e in edges if e.road_class == O.NO_PAVEMENT_FAST]
+        report["connectors"] = {"kept": len(conn), "kept_km": km(conn), "fast_kept": len(fast),
+                                "fast_kept_km": km(fast), "dropped_longer_than_cap": len(too_long)}
         log(f"connectors: {report['connectors']}")
-    poi_like = set()
-    edges = G.prune_dead_ends(edges, poi_like)
+
+    # Pin POIs into the graph so merging and pruning keep them, and routes end at them.
+    pin_pois = [p for p in data.pois if p.type in PIN_TYPES]
+    pxy = proj.xy([(p.lon, p.lat) for p in pin_pois]) if pin_pois else np.zeros((0, 2))
+    edges, poi_node, poi_dist = G.pin_points(edges, pxy, ids, max_m=poi_max_m)
+    pins = {n for n in poi_node if n is not None}
+    G.count_barriers(edges, data.barrier_nodes)
+
+    # Clean-up, part 2.
+    edges = G.prune_dead_ends(edges, pins)
+    edges = G.merge_degree_two(edges, keep=pins)
+    log(f"{len(edges)} edges after clean-up")
     comp, comp_len = G.components(edges)
     kept = [e for e in edges if comp_len[comp[e.a]] >= min_component_m]
     dropped = [e for e in edges if comp_len[comp[e.a]] < min_component_m]
     report["components"] = {
         "total": len(comp_len),
         "kept": sum(l >= min_component_m for l in comp_len),
-        "largest_km": round(comp_len[0] / 1000, 1),
+        "largest_km": round(comp_len[0] / 1000, 1) if comp_len else 0.0,
         "kept_outside_largest_km": round(sum(l for l in comp_len[1:] if l >= min_component_m) / 1000, 1),
         "dropped_km": round(sum(l for l in comp_len if l < min_component_m) / 1000, 1),
     }
@@ -227,61 +255,74 @@ def main():
                                              tol=prow_tol)
         log(f"rights of way reach (km): {report['prow_reach_km']}")
 
-    G.simplify(kept, None)
+    # Elevation, on the final edges.
+    node_z = {}
+    used_elevation = []
+    for src in region.get("elevation", []):
+        if src["format"] != "os_terrain50_zip":
+            continue
+        zpath = sources.download(src["url"], os.path.join(shared if src.get("cache_shared") else cache,
+                                                         "terr50_gagg_gb.zip"), args.refresh)
+        log(f"elevation: {src['name']}")
+        dem = Terrain50(zpath, bbox)
+        report["elevation"] = {"source": src["name"], "tiles": dem.tiles_loaded}
+        G.add_elevation(kept, dem, node_z)
+        used_elevation.append(src)
+        break
+
+    G.simplify(kept)
 
     # Number nodes densely.
-    ids = {}
-    for e in kept:
-        for n in (e.a, e.b):
-            if n not in ids:
-                ids[n] = len(ids)
+    nid = {}
     coord_of = {}
     for e in kept:
-        coord_of.setdefault(e.a, e.coords[0])
-        coord_of.setdefault(e.b, e.coords[-1])
-    nodes = [(ids[n], coord_of[n][1], coord_of[n][0], round(node_z[n], 1) if n in node_z else None) for n in ids]
+        for n, c in ((e.a, e.coords[0]), (e.b, e.coords[-1])):
+            if n not in nid:
+                nid[n] = len(nid)
+                coord_of[n] = c
+    nodes = [(nid[n], coord_of[n][1], coord_of[n][0], round(node_z[n], 1) if n in node_z else None) for n in nid]
+    edge_rows = [(
+        i, nid[e.a], nid[e.b], round(e.length_m, 1), round(e.ascent_m, 1), round(e.descent_m, 1),
+        e.road_class, e.surface, int(e.road_class != O.PATH), int(e.is_steps), int(e.prow_type > 0),
+        e.prow_type, int(e.is_access_land), int(e.is_trail), int(e.is_coast), e.stiles, e.gates,
+        pack.encode_polyline(e.coords),
+    ) for i, e in enumerate(kept)]
 
-    edge_rows = []
-    for i, e in enumerate(kept):
-        edge_rows.append((
-            i, ids[e.a], ids[e.b], round(e.length_m, 1), round(e.ascent_m, 1), round(e.descent_m, 1),
-            e.road_class, e.surface, int(e.road_class != O.PATH), int(e.is_steps), int(e.prow_type > 0),
-            e.prow_type, int(e.is_access_land), int(e.is_trail), int(e.is_coast), e.stiles, e.gates,
-            pack.encode_polyline(e.coords),
-        ))
-
-    # Snap POIs to the nearest kept node with a grid hash.
-    node_list = list(ids)
-    nxy = proj.xy([coord_of[n] for n in node_list])
-    cell = 200.0
-    grid = collections.defaultdict(list)
-    for i, (x, y) in enumerate(nxy):
-        grid[(int(x // cell), int(y // cell))].append(i)
+    # POIs: pinned ones at their node; stiles and gates only where they sit on a kept edge.
     poi_rows = []
-    pxy = proj.xy([(p.lon, p.lat) for p in data.pois]) if data.pois else []
-    for p, (x, y) in zip(data.pois, pxy):
-        cx, cy = int(x // cell), int(y // cell)
-        best, bd = None, 1e18
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for i in grid.get((cx + dx, cy + dy), ()):
-                    d = (nxy[i][0] - x) ** 2 + (nxy[i][1] - y) ** 2
-                    if d < bd:
-                        best, bd = i, d
-        if best is None:
-            continue  # more than ~200 m from the network
-        poi_rows.append((len(poi_rows), p.type, p.name, round(p.lat, 6), round(p.lon, 6), ids[node_list[best]],
-                         round(bd ** 0.5, 1), p.opening_hours, p.osm))
+    dropped_pois = collections.Counter()
+    for p, n, d in zip(pin_pois, poi_node, poi_dist):
+        if n is None:
+            dropped_pois["far_from_network"] += 1
+        elif n not in nid:
+            dropped_pois["network_dropped"] += 1
+        else:
+            poi_rows.append((len(poi_rows), p.type, p.name, round(p.lat, 6), round(p.lon, 6), nid[n], round(d, 1),
+                             p.opening_hours, p.osm))
+    on_graph = {n for e in kept for n in e.nodes}
+    barrier_ids = [n for n, k in data.barrier_nodes.items() if k in ("stile", "gate") and n in on_graph]
+    if barrier_ids and nid:
+        node_keys = list(nid)
+        tree = STRtree(shapely.points(proj.xy([coord_of[n] for n in node_keys])))
+        bpts = shapely.points(proj.xy([data.barrier_coords[n] for n in barrier_ids]))
+        (bi, ni), bd = tree.query_nearest(bpts, return_distance=True, all_matches=False)
+        for b, n, d in zip(bi, ni, bd):
+            lon, lat = data.barrier_coords[barrier_ids[b]]
+            poi_rows.append((len(poi_rows), data.barrier_nodes[barrier_ids[b]], None, round(lat, 6), round(lon, 6),
+                             nid[node_keys[n]], round(float(d), 1), None, f"n{barrier_ids[b]}"))
     report["pois"] = dict(collections.Counter(r[1] for r in poi_rows))
-    report["pois_dropped_far_from_network"] = len(data.pois) - len(poi_rows)
+    report["pois_dropped"] = dict(dropped_pois)
 
-    attributions = [region["osm"]["attribution"]] + [l["attribution"].strip() for l in region.get("layers", [])]
-    attributions += [s["attribution"] for s in region.get("elevation", []) if "attribution" in s]
+    layers = region.get("layers", [])
+    attributions = [region["osm"]["attribution"]] + [l["attribution"] for l in layers]
+    attributions += [s["attribution"] for s in used_elevation if "attribution" in s]
+    licences = [region["osm"]["licence"]] + [l["licence"] for l in layers] + [s["licence"] for s in used_elevation]
     meta = {
         "region": region["id"], "name": region["name"], "bbox": bbox, "build_date": report["built"],
         "schema_version": "1", "osm_replication_timestamp": data.header.get("replication_timestamp", ""),
-        "attributions": sorted(set(attributions)),
-        "licences": sorted({region["osm"]["licence"]} | {l["licence"] for l in region.get("layers", [])}),
+        "pavement_rule": pavement_rule, "connector_caps_m": lane_caps,
+        "attributions": sorted({" ".join(a.split()) for a in attributions}),
+        "licences": sorted(set(licences)),
     }
     out_path = os.path.join(args.out, f"{region['id']}.sqlite")
     pack.write(out_path, nodes, edge_rows, poi_rows, meta)

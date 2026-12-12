@@ -8,11 +8,17 @@ name: East Sussex
 bbox: [-0.1368, 50.6999, 0.8695, 51.1479]
 
 build:
-  # strict: roads only where there is a pavement (CLAUDE.md). connectors: also quiet lanes without a pavement,
-  # up to connector_max_m between junctions, at a high routing cost.
-  pavement_rule: strict
-  connector_max_m: 400
-  min_component_m: 1000  # networks smaller than this are dropped
+  # strict: roads only where there is a pavement. connectors: also quiet lanes without a pavement, up to a
+  # length cap between junctions, stored as road_class 3 so the app can still avoid them at runtime.
+  # Decided 2026-12-12 after review: strict cut Rye off and left 20% of rights of way in the main network.
+  pavement_rule: connectors
+  connector_max_m: 400           # residential/unclassified/service lanes without a pavement
+  connector_max_tertiary_m: 200  # tertiary roads
+  # Tertiary at the national limit or 50 mph+ (road_class 4). Tested 2026-12-12: a 100 or 150 m cap cuts the
+  # main network from ~6,700 km to ~4,800 km (one 150-200 m stretch joins two halves of the county).
+  connector_max_tertiary_fast_m: 200
+  min_component_m: 1000          # networks smaller than this are dropped
+  poi_snap_max_m: 200            # POIs further than this from any walkable edge are left out
 
 osm:
   format: osm_pbf
