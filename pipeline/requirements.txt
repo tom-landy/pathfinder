@@ -1,0 +1,8 @@
+# Approved 2026-12-12. Install: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+osmium==4.4.0
+shapely==2.2.0
+pyproj==3.8.0
+rasterio==1.5.2
+PyYAML==6.0.4
+requests==2.34.2
+numpy==2.5.5

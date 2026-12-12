@@ -1,0 +1,81 @@
+"""Write the region pack (SQLite)."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE nodes (
+  id INTEGER PRIMARY KEY,          -- 0..N-1, dense so the app can use arrays
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  elevation REAL                   -- metres
+);
+CREATE TABLE edges (
+  id INTEGER PRIMARY KEY,
+  from_node INTEGER NOT NULL,
+  to_node INTEGER NOT NULL,
+  length_m REAL NOT NULL,
+  ascent_m REAL NOT NULL,          -- going from_node -> to_node
+  descent_m REAL NOT NULL,         -- going from_node -> to_node (equals ascent the other way)
+  road_class INTEGER NOT NULL,     -- 0 path, 1 quiet road with pavement, 2 busier road with pavement, 3 short lane without pavement (connectors rule only)
+  surface INTEGER NOT NULL,        -- 0 unknown, 1 paved, 2 unpaved
+  is_road INTEGER NOT NULL,
+  is_steps INTEGER NOT NULL,
+  is_prow INTEGER NOT NULL,
+  prow_type INTEGER NOT NULL,      -- 0 none, 1 footpath, 2 bridleway, 3 restricted byway, 4 byway open to all traffic
+  is_access_land INTEGER NOT NULL,
+  is_trail INTEGER NOT NULL,
+  is_coast INTEGER NOT NULL,
+  stiles INTEGER NOT NULL,
+  gates INTEGER NOT NULL,
+  geom TEXT NOT NULL               -- encoded polyline (precision 5), from_node to to_node, ends included
+);
+CREATE TABLE pois (
+  id INTEGER PRIMARY KEY,
+  type TEXT NOT NULL,              -- cafe, pub, toilets, bench, viewpoint, car_park, station, bus_stop, stile, gate
+  name TEXT,
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  node_id INTEGER NOT NULL,        -- nearest graph node
+  snap_m REAL NOT NULL,            -- distance to that node
+  opening_hours TEXT,              -- raw OSM value, NULL if not mapped
+  osm TEXT NOT NULL                -- n123 or w456
+);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def encode_polyline(coords, precision=5) -> str:
+    """Google encoded polyline of (lon, lat) pairs."""
+    f = 10 ** precision
+    out = []
+    plat = plon = 0
+    for lon, lat in coords:
+        ilat, ilon = round(lat * f), round(lon * f)
+        for d in (ilat - plat, ilon - plon):
+            v = ~(d << 1) if d < 0 else d << 1
+            while v >= 0x20:
+                out.append(chr((0x20 | (v & 0x1F)) + 63))
+                v >>= 5
+            out.append(chr(v + 63))
+        plat, plon = ilat, ilon
+    return "".join(out)
+
+
+def write(path: str, nodes, edges, pois, meta: dict):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    db.executemany("INSERT INTO nodes VALUES (?,?,?,?)", nodes)
+    db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", edges)
+    db.executemany("INSERT INTO pois VALUES (?,?,?,?,?,?,?,?,?)", pois)
+    db.executemany("INSERT INTO meta VALUES (?,?)",
+                   [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
+    db.execute("CREATE INDEX pois_type ON pois(type)")
+    db.commit()
+    db.execute("VACUUM")
+    db.close()

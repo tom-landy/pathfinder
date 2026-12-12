@@ -1,84 +1,104 @@
 # Region config for East Sussex. The pipeline reads this; adding a county means adding a file like this.
-# Each source records the last time someone confirmed the URL answers, and what was seen.
+# Every source records the last time someone confirmed it answers, and what was seen.
+# `format` tells the pipeline which reader to use. Readers: osm_pbf, rowmaps_zip, arcgis, os_terrain50_zip.
 
 id: east-sussex
 name: East Sussex
-bbox_wgs84: [-0.25, 50.70, 0.90, 51.15]  # minlon, minlat, maxlon, maxlat. Rough; pipeline should clip to the authority boundary.
+# minlon, minlat, maxlon, maxlat. Used to clip downloads. Matches the Geofabrik extract's header bbox.
+bbox: [-0.1368, 50.6999, 0.8695, 51.1479]
 
-sources:
-  osm:
-    url: https://download.geofabrik.de/europe/united-kingdom/england/east-sussex-latest.osm.pbf
-    licence: ODbL 1.0
-    checked: {date: 2026-12-12, status: unverified}
-    notes: >
-      TLS handshake reset on every attempt from the cloud session (proxy reports the egress tunnel closing mid-handshake).
-      Needs checking from a normal network. The extract is believed to be the ceremonial county, so it includes
-      Brighton and Hove.
+build:
+  # strict: roads only where there is a pavement (CLAUDE.md). connectors: also quiet lanes without a pavement,
+  # up to connector_max_m between junctions, at a high routing cost.
+  pavement_rule: strict
+  connector_max_m: 400
+  min_component_m: 1000  # networks smaller than this are dropped
 
-  prow:
-    - authority: East Sussex County Council
-      url: https://www.rowmaps.com/jsons/ES/mutated.zip
-      upstream: https://opendata-escc.hub.arcgis.com/datasets/ef5757546ab9487fb41d8d6848c7ba19_0/about
-      licence: OGL v3.0
-      attribution: >
-        Contains data from East Sussex County Council. Contains Ordnance Survey data © Crown copyright and database
-        right 2026. Data also provided by www.rowmaps.com © www.rowmaps.com copyright and database right 2026.
-      data_date: 2026-09-03
-      refresh: every 6 months
-      checked:
-        date: 2026-12-12
-        status: ok
-        seen: "114 GeoJSON files, 8,561 paths, 3,544 km (Fo 2,733 km, Br 671 km, BOAT 85 km, RB 55 km)"
-      notes: >
-        The council's own site (www.eastsussex.gov.uk) serves an incomplete certificate chain, so it is not used
-        directly. Upstream ArcGIS hub host is not yet on the network allowlist.
-    - authority: Brighton and Hove City Council
-      url: https://www.rowmaps.com/jsons/BH/mutated.zip
-      licence: OGL v3.0
-      checked: {date: 2026-12-12, status: ok, seen: "64 KB zip, Last-Modified 2025-07-30. Older than East Sussex; check the council for a newer release."}
+osm:
+  format: osm_pbf
+  url: https://download.geofabrik.de/europe/united-kingdom/england/east-sussex-latest.osm.pbf
+  licence: ODbL 1.0
+  attribution: "© OpenStreetMap contributors"
+  checked:
+    date: 2026-12-12
+    status: ok
+    seen: >
+      Not reachable from the cloud session (TLS reset). A copy downloaded by hand had header
+      osmosis_replication_base_url https://download.geofabrik.de/europe/united-kingdom/england/east-sussex/updates,
+      sequence 4943, timestamp 2026-12-11T21:21:20Z, 2,378,826 nodes, 387,415 ways, 2,226 relations.
+      Covers the county council area only: Brighton and Hove is not in it.
 
-  access_land:
-    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/CRoW_Act_2000_Access_Layer/FeatureServer/0
+layers:
+  - role: prow
+    name: East Sussex County Council public rights of way
+    format: rowmaps_zip
+    url: https://www.rowmaps.com/jsons/ES/mutated.zip
+    upstream: https://opendata-escc.hub.arcgis.com/datasets/ef5757546ab9487fb41d8d6848c7ba19_0/about
     licence: OGL v3.0
-    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2024."
-    checked: {date: 2026-12-12, status: ok, seen: "FeatureServer metadata, layer 'CRoW Access Land © Natural England'"}
-
-  national_trails:
-    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/National_Trails_England/FeatureServer/0
-    licence: OGL v3.0
-    checked: {date: 2026-12-12, status: ok, seen: "14 trails including South Downs Way"}
-
-  coast_path:
-    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/England_Coast_Path_Route/FeatureServer/0
-    licence: OGL v3.0
-    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2024."
+    attribution: >
+      Contains data from East Sussex County Council. Contains Ordnance Survey data © Crown copyright and
+      database right 2026. Data also provided by www.rowmaps.com © www.rowmaps.com copyright and database right 2026.
+    data_date: 2026-09-03
+    refresh: every 6 months
+    # Tested 2026-12-12: share of council path within N m of an OSM way: 5 m 64%, 10 m 80%, 15 m 85%,
+    # 20 m 88%, 30 m 91%, 50 m 94%. The data is digitised for 1:10,000, so 10 m is too tight.
+    match_m: 20
     checked:
       date: 2026-12-12
       status: ok
-      seen: "737 features in the bbox: stretches East Head to Shoreham, Shoreham to Eastbourne, Eastbourne to Rye Harbour, Camber to Folkestone"
-    notes: Field 'Status' gives the underlying way type (Public footpath, Public footway (pavement), Cycle track, ...).
+      seen: "114 GeoJSON files, 8,561 paths, 3,544 km (Fo 2,733 km, Br 671 km, BOAT 85 km, RB 55 km)"
+    notes: >
+      The council's own site serves an incomplete certificate chain, so the rowmaps copy is used.
 
-  coastal_margin:
+  - role: trail
+    name: National Trails (England)
+    format: arcgis
+    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/National_Trails_England/FeatureServer/0
+    licence: OGL v3.0
+    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right."
+    match_m: 15
+    checked: {date: 2026-12-12, status: ok, seen: "14 trails including South Downs Way"}
+
+  - role: coast
+    name: King Charles III England Coast Path route
+    format: arcgis
+    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/England_Coast_Path_Route/FeatureServer/0
+    licence: OGL v3.0
+    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right."
+    match_m: 15
+    checked:
+      date: 2026-12-12
+      status: ok
+      seen: "737 features in the bbox: East Head to Shoreham, Shoreham to Eastbourne, Eastbourne to Rye Harbour, Camber to Folkestone"
+
+  - role: access_land
+    name: CRoW Act 2000 access land
+    format: arcgis
+    url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/CRoW_Act_2000_Access_Layer/FeatureServer/0
+    licence: OGL v3.0
+    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right."
+    checked: {date: 2026-12-12, status: ok, seen: "layer 'CRoW Access Land © Natural England'"}
+
+  - role: access_land
+    name: King Charles III England Coast Path coastal margin
+    format: arcgis
     url: https://services.arcgis.com/JJzESW51TqeY9uat/arcgis/rest/services/England_Coast_Path_Coastal_Margin/FeatureServer/0
     licence: OGL v3.0
+    attribution: "© Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right."
     checked: {date: 2026-12-12, status: ok}
 
-  elevation:
-    primary:
-      name: Environment Agency LIDAR Composite DTM 1m (2022)
-      url: https://environment.data.gov.uk/spatialdata/lidar-composite-digital-terrain-model-dtm-1m/wcs
-      coverage_id: 13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m
-      bulk_download: https://environment.data.gov.uk/DefraDataDownload/?Mode=survey
-      licence: OGL v3.0
-      attribution: "© Environment Agency copyright and/or database right 2022. All rights reserved."
-      checked:
-        date: 2026-12-12
-        status: rate_limited
-        seen: "GetCapabilities OK. GetCoverage returned 429 'You are making too many requests' on the first request, twice."
-      notes: Use the 5 km tile downloads for a build, not the WCS.
-    fallback:
-      name: OS Terrain 50
-      url: https://api.os.uk/downloads/v1/products/Terrain50/downloads?area=GB&format=ASCII+Grid+and+GML+%28Grid%29&redirect
-      licence: OGL v3.0
-      size_bytes: 161706566  # GB-wide only.
-      checked: {date: 2026-12-12, status: ok}
+elevation:
+  # Tried in order. The first that covers a point wins.
+  - name: OS Terrain 50
+    format: os_terrain50_zip
+    url: https://api.os.uk/downloads/v1/products/Terrain50/downloads?area=GB&format=ASCII+Grid+and+GML+%28Grid%29&redirect
+    licence: OGL v3.0
+    attribution: "Contains OS data © Crown copyright and database right 2026."
+    cache_shared: true  # GB-wide file, shared between regions.
+    checked: {date: 2026-12-12, status: ok, seen: "162 MB zip, release 2026-05, tiles under data/<square>/"}
+  # Planned primary once tile downloads are wired up. The WCS rate limits (429 on the first request).
+  # - name: Environment Agency LIDAR Composite DTM 1m (2022)
+  #   format: ea_lidar_tiles
+  #   url: https://environment.data.gov.uk/DefraDataDownload/?Mode=survey
+  #   licence: OGL v3.0
+  #   attribution: "© Environment Agency copyright and/or database right 2022. All rights reserved."
