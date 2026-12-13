@@ -80,6 +80,42 @@ NOT_A_PLACE = {"parking", "information", "bench", "toilets", "playground", "cafe
                "waste_basket", "drinking_water", "picnic_table", "fuel"}
 WALK_ROUTES = {"hiking", "foot", "walking"}
 
+# Green space: walking through these feels like a walk, not a trip down the street. Edges mostly inside one are
+# marked is_green, and the router prefers them to alleys and estate footways. Private gardens and grass verges are
+# left out on purpose.
+GREEN = {
+    "leisure": {"park", "nature_reserve", "common", "recreation_ground", "garden"},
+    "landuse": {"forest", "meadow", "village_green", "recreation_ground", "farmland", "orchard", "vineyard"},
+    "natural": {"wood", "heath", "scrub", "grassland", "wetland", "fell", "beach"},
+}
+
+
+def is_green_area(t) -> bool:
+    if t.get("access") in ("private", "no"):
+        return False
+    if t.get("leisure") == "garden" and t.get("garden:type") == "residential":
+        return False
+    return any(t.get(k) in v for k, v in GREEN.items())
+
+
+def read_green(path: str):
+    """Green areas as shapely polygons (lon/lat). A separate pass, because osmium assembles multipolygon
+    relations (most woods and big parks) only in its area handler."""
+    import shapely
+    fab = osmium.geom.WKBFactory()
+    out = []
+
+    class Handler(osmium.SimpleHandler):
+        def area(self, a):
+            if is_green_area(a.tags):
+                try:
+                    out.append(shapely.from_wkb(fab.create_multipolygon(a)))
+                except RuntimeError:
+                    pass  # broken geometry in OSM: skip it
+
+    Handler().apply_file(path, locations=True)
+    return out
+
 STILE = {"stile"}
 GATE = {"gate", "kissing_gate", "swing_gate", "wicket_gate", "hampshire_gate", "lift_gate"}
 # Barriers that only block a walker when tagged as closed.

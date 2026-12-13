@@ -80,9 +80,10 @@ Exact URLs, attribution text and what was seen when each was last checked are in
 SQLite, about 8 MB for East Sussex (budget 40 MB). Full schema with comments in `pipeline/pathfinder_pipeline/pack.py`.
 
 - `nodes(id, lat, lon, elevation)`: ids are dense 0..N-1 so the app can use arrays.
-- `edges(from_node, to_node, length_m, ascent_m, descent_m, road_class, surface, is_road, is_steps, is_prow, prow_type, is_access_land, is_trail, is_coast, stiles, gates, geom)`:
+- `edges(from_node, to_node, length_m, ascent_m, descent_m, road_class, surface, is_road, is_steps, is_prow, prow_type, is_access_land, is_trail, is_coast, is_green, stiles, gates, geom)`:
   - ascent and descent are for travel from `from_node` to `to_node`; going the other way they swap.
   - `road_class`: 0 path, 1 quiet road with pavement, 2 busier road with pavement, 3 short lane without pavement, 4 short stretch of fast road without pavement.
+  - `is_green`: the edge runs through a park, wood, common, nature reserve, heath, meadow, farmland or beach mapped in OSM (not private ones or house gardens).
   - `geom` is an encoded polyline (precision 5).
 - `pois(type, name, lat, lon, node_id, snap_m, opening_hours, osm, subtype, operator)`: cafés, pubs, toilets, benches, viewpoints, car parks, stations, bus stops, places, plus stiles and gates that sit on a graph edge. Destination POIs are pinned into the graph, so `node_id` is the point on the path nearest the POI. `opening_hours` is the raw OSM value.
   - Places (`type = 'place'`) are castles, abbeys, notable historic sites (only those with a Wikipedia or Wikidata link or a heritage listing), museums, nature reserves, country parks, gardens, attractions, and anything run by the National Trust, English Heritage, Woodland Trust, a Wildlife Trust or the RSPB. `subtype` says which; `operator` is set when OSM tags one of those bodies, which it often doesn't (Bodiam Castle has no operator tag). Places are not pinned: they get the nearest node within 1.5 km, because big areas like nature reserves have no single entrance. Duplicates with the same name within 1.5 km, and parts like "Battle Abbey Dormitory", are dropped. East Sussex: 149 places.

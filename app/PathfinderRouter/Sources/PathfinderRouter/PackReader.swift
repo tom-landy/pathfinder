@@ -17,6 +17,9 @@ public enum PackError: Error, CustomStringConvertible {
 
 /// Reads a region pack (SQLite, written by pipeline/build.py) into a Graph.
 public enum PackReader {
+    /// The oldest pack schema this reader understands. 3 added is_green on edges.
+    public static let schemaVersion = 3
+
     public static func load(path: String) throws -> Graph {
         var db: OpaquePointer?
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
@@ -44,6 +47,14 @@ public enum PackReader {
             return String(cString: c)
         }
 
+        var meta: [String: String] = [:]
+        try each("SELECT key, value FROM meta") { s in
+            if let k = text(s, 0) { meta[k] = text(s, 1) ?? "" }
+        }
+        guard let version = Int(meta["schema_version"] ?? ""), version >= Self.schemaVersion else {
+            throw PackError.badData("this pack is from an older pipeline (schema \(meta["schema_version"] ?? "?")). Rebuild it")
+        }
+
         var lat: [Double] = [], lon: [Double] = [], ele: [Double] = []
         try each("SELECT id, lat, lon, elevation FROM nodes ORDER BY id") { s in
             let id = Int(sqlite3_column_int64(s, 0))
@@ -57,7 +68,7 @@ public enum PackReader {
         let n = lat.count
         try each("""
             SELECT id, from_node, to_node, length_m, ascent_m, descent_m, road_class, is_steps, is_prow,
-                   is_access_land, is_trail, is_coast, stiles, gates, geom FROM edges ORDER BY id
+                   is_access_land, is_trail, is_coast, is_green, stiles, gates, geom FROM edges ORDER BY id
             """) { s in
             let id = Int(sqlite3_column_int64(s, 0))
             guard id == edges.count else { throw PackError.badData("edge ids are not dense (\(id))") }
@@ -72,19 +83,12 @@ public enum PackReader {
             if sqlite3_column_int(s, 9) != 0 { flags.insert(.accessLand) }
             if sqlite3_column_int(s, 10) != 0 { flags.insert(.trail) }
             if sqlite3_column_int(s, 11) != 0 { flags.insert(.coast) }
+            if sqlite3_column_int(s, 12) != 0 { flags.insert(.green) }
             edges.append(Edge(from: a, to: b, length: sqlite3_column_double(s, 3),
                               ascent: sqlite3_column_double(s, 4), descent: sqlite3_column_double(s, 5),
                               roadClass: rc, flags: flags,
-                              stiles: Int(sqlite3_column_int(s, 12)), gates: Int(sqlite3_column_int(s, 13))))
-            geometry.append(text(s, 14) ?? "")
-        }
-
-        var meta: [String: String] = [:]
-        try each("SELECT key, value FROM meta") { s in
-            if let k = text(s, 0) { meta[k] = text(s, 1) ?? "" }
-        }
-        guard let version = Int(meta["schema_version"] ?? ""), version >= 2 else {
-            throw PackError.badData("this pack is from an older pipeline (schema \(meta["schema_version"] ?? "?")). Rebuild it")
+                              stiles: Int(sqlite3_column_int(s, 13)), gates: Int(sqlite3_column_int(s, 14))))
+            geometry.append(text(s, 15) ?? "")
         }
 
         var pois: [POI] = []

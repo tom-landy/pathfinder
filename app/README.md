@@ -35,11 +35,12 @@ Benchmark on a Linux x86 build machine, release build: pack loads in 0.11 s, slo
 
 Swift port of the Python sketch in `pipeline/check.py`, with the rules in CLAUDE.md:
 
-- A* with a haversine heuristic over an in-memory graph (compressed adjacency arrays, reused search buffers). Cost is length times 1.0 path, 1.5 quiet road with pavement, 2.0 busier road with pavement, 6.0 lane without pavement, 10.0 fast road without pavement. Pavements only skips the last two. Easy walk multiplies steps by 4. Edges already used in the walk cost 8 times more.
+- A* with a haversine heuristic over an in-memory graph (compressed adjacency arrays, reused search buffers). Cost is length times 1.0 path, 1.5 quiet road with pavement, 2.0 busier road with pavement, 6.0 lane without pavement, 10.0 fast road without pavement. Paths outside green space and access land cost 1.2. Pavements only skips the last two. Easy walk multiplies steps by 4. Edges already used in the walk cost 8 times more.
 - Time is Naismith: pace (default 5 km/h, set in Settings) plus a minute per 10 m of climb.
-- Loops: 12 bearings, two waypoints D/3/1.35 out, each tried once and once more rescaled by how far it missed.
+- Loops: 16 bearings and two shapes (two or three waypoints), each tried once and once more rescaled by how far it missed. Waypoints snap to a green path node within 120 m if there is one, pulling back towards the start if needed, then to any path node, then to anything.
 - Destinations: named cafés, pubs and stations only (unnamed viewpoints are fine). Up to 12 candidates within reach, preferring ones about 60% of the reach away; direct route plus detours to either side, rescaled once on real time. If nothing is within reach, the nearest are offered with their real time and a note.
-- Every route must have at most 1 km of road without a pavement, and no single stretch over 400 m. The top 3 are picked by score (time error, overlap, off-road share), preferring ones within 25% of the asked time, and no two may share half their edges.
+- Every route must have at most 1 km of road without a pavement, and no single stretch over 400 m. The top 3 are picked by score (time error, overlap, off-road share, green share), preferring ones within 25% of the asked time, and no two may share half their edges.
+- `swift run -c release route <pack> <lat> <lon> <minutes> [loop|cafe|pub|viewpoint|station|place]` prints routes as GeoJSON, for checking on geojson.io.
 - The start snaps to the nearest node in a network of at least 500 nodes, within 2 km.
 
 ## Known gaps

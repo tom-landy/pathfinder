@@ -32,6 +32,13 @@ public struct EdgeFlags: OptionSet, Sendable, Hashable {
     public static let trail = EdgeFlags(rawValue: 1 << 2)
     public static let coast = EdgeFlags(rawValue: 1 << 3)
     public static let steps = EdgeFlags(rawValue: 1 << 4)
+    /// Mostly inside a park, wood, nature reserve, common, heath, meadow or field.
+    public static let green = EdgeFlags(rawValue: 1 << 5)
+}
+
+public extension Edge {
+    /// A path through a park, wood, field or open access land: the walking people come for.
+    var isGreenPath: Bool { roadClass == .path && !flags.isDisjoint(with: [.green, .accessLand]) }
 }
 
 public struct Edge: Sendable {
@@ -249,6 +256,22 @@ public final class Graph: Sendable {
 
     func componentSizeOf(_ node: Int, strict: Bool) -> Int {
         Int(strict ? componentSizeStrict[Int(componentStrict[node])] : componentSize[Int(component[node])])
+    }
+
+    /// True if any edge at the node is a path (not a road).
+    public func touchesPath(_ node: Int) -> Bool {
+        for k in Int(adjStart[node])..<Int(adjStart[node + 1]) where edges[Int(adjEdge[k])].roadClass == .path {
+            return true
+        }
+        return false
+    }
+
+    /// True if any edge at the node is a path through green space.
+    public func touchesGreen(_ node: Int) -> Bool {
+        for k in Int(adjStart[node])..<Int(adjStart[node + 1]) where edges[Int(adjEdge[k])].isGreenPath {
+            return true
+        }
+        return false
     }
 
     /// Points along an edge in the direction of travel.

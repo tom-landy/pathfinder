@@ -116,5 +116,18 @@ class Centroid(unittest.TestCase):
         self.assertEqual(O._centroid(square), (1.0, 1.0))
 
 
+class GreenArea(unittest.TestCase):
+    def test_kinds(self):
+        self.assertTrue(O.is_green_area({"leisure": "park"}))
+        self.assertTrue(O.is_green_area({"natural": "wood"}))
+        self.assertTrue(O.is_green_area({"landuse": "forest"}))
+        self.assertFalse(O.is_green_area({"landuse": "residential"}))
+        self.assertFalse(O.is_green_area({"building": "yes"}))
+
+    def test_private_and_house_gardens(self):
+        self.assertFalse(O.is_green_area({"leisure": "park", "access": "private"}))
+        self.assertFalse(O.is_green_area({"leisure": "garden", "garden:type": "residential"}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -45,6 +45,8 @@ public struct Route: Sendable, Identifiable, Hashable {
     public var coastShare: Double
     public var trailShare: Double
     public var accessLandShare: Double
+    /// Share on paths through parks, woods, fields and open access land.
+    public var greenShare: Double
     public var noPavementMetres: Double
     public var longestNoPavementRun: Double
     public var stiles: Int
@@ -85,7 +87,13 @@ public final class Router {
     static let minStartComponent = 500      // nodes; stops a start snapping onto an isolated scrap
     static let maxStartSnap = 2000.0
     static let detour = 1.35                // walked distance over straight-line distance, roughly
-    static let loopBearings = 12
+    static let loopBearings = 16
+    static let offRoadWeight = 1.0
+    static let greenWeight = 1.0
+    static let nonGreenPathFactor = 1.2
+    static let pullBack = [1.0, 0.85, 0.7, 0.55]
+    static let greenSnapMax = 120.0           // metres from the ideal point for a green waypoint
+    static let pathSnapSlack = 250.0         // metres further a waypoint may move to land on a path
 
     let cost: [Double]
     let scratch: SearchScratch
@@ -97,6 +105,9 @@ public final class Router {
         cost = graph.edges.map { e in
             if options.pavementsOnly && e.roadClass.hasNoPavement { return .infinity }
             var c = e.length * e.roadClass.costFactor
+            // Paths outside green space (alleys, estate footways, paths beside roads) cost a little more than
+            // paths through parks, woods and fields, still less than a road with a pavement.
+            if e.roadClass == .path && !e.isGreenPath { c *= Router.nonGreenPathFactor }
             if options.easyWalk && e.flags.contains(.steps) { c *= Router.stepsPenalty }
             return max(c, 0.01)
         }
@@ -160,6 +171,7 @@ public final class Router {
 
     func summarise(_ steps: [Step], end: RouteEnd, target: Double, longer: Bool = false) -> Route {
         var length = 0.0, asc = 0.0, desc = 0.0, off = 0.0, prow = 0.0, coast = 0.0, trail = 0.0, access = 0.0
+        var green = 0.0
         var noPave = 0.0, run = 0.0, longestRun = 0.0
         var stiles = 0, gates = 0
         var seen: [Int: Int] = [:]
@@ -201,6 +213,7 @@ public final class Router {
             if e.flags.contains(.coast) { coast += e.length }
             if e.flags.contains(.trail) { trail += e.length }
             if e.flags.contains(.accessLand) { access += e.length }
+            if e.isGreenPath { green += e.length }
             if e.roadClass.hasNoPavement {
                 noPave += e.length
                 run += e.length
@@ -217,7 +230,7 @@ public final class Router {
         var r = Route(id: 0, end: end, steps: steps, coordinates: coords, cumulativeMetres: cumM, cumulativeAscent: cumA,
                       distanceMetres: length, ascentMetres: asc, descentMetres: desc, minutes: mins,
                       offRoadShare: off / L, rightOfWayShare: prow / L, coastShare: coast / L, trailShare: trail / L,
-                      accessLandShare: access / L, noPavementMetres: noPave, longestNoPavementRun: longestRun,
+                      accessLandShare: access / L, greenShare: green / L, noPavementMetres: noPave, longestNoPavementRun: longestRun,
                       stiles: stiles, gates: gates, overlapShare: overlap / L, longerThanTarget: longer,
                       score: 0, edgeSet: Set(seen.keys))
         r.score = Router.score(r, target: target)
@@ -227,7 +240,8 @@ public final class Router {
     /// Lower is better: time error, then overlap, then credit for off-road path, then road without a pavement.
     static func score(_ r: Route, target: Double) -> Double {
         let err = abs(r.minutes - target) / target
-        return 3 * err + 2 * r.overlapShare - r.offRoadShare + r.noPavementMetres / 5000
+        return 3 * err + 2 * r.overlapShare - Router.offRoadWeight * r.offRoadShare - Router.greenWeight * r.greenShare
+            + r.noPavementMetres / 5000
     }
 
     static func acceptable(_ r: Route) -> Bool {
@@ -263,6 +277,46 @@ public final class Router {
         return graph.nearestNode(to: p, accept: { [graph] n in graph.componentOf(n, strict: strict) == comp })?.node
     }
 
+    /// Snap a waypoint, preferring a node on a green path, then any path, over a street node, if one is not much
+    /// further away.
+    /// Waypoints decide where a walk goes: one snapped onto a street pulls the walk out of the park or wood.
+    func snapWaypoint(_ p: Coordinate, near start: Int) -> Int? {
+        let strict = options.pavementsOnly
+        let comp = graph.componentOf(start, strict: strict)
+        guard let any = graph.nearestNode(to: p, accept: { [graph] n in graph.componentOf(n, strict: strict) == comp })
+        else { return nil }
+        if graph.touchesGreen(any.node) { return any.node }
+        if let green = graph.nearestNode(to: p, accept: { [graph] n in
+            graph.componentOf(n, strict: strict) == comp && graph.touchesGreen(n)
+        }), green.distance <= any.distance + Router.pathSnapSlack {
+            return green.node
+        }
+        if graph.touchesPath(any.node) { return any.node }
+        if let path = graph.nearestNode(to: p, accept: { [graph] n in
+            graph.componentOf(n, strict: strict) == comp && graph.touchesPath(n)
+        }), path.distance <= any.distance + Router.pathSnapSlack {
+            return path.node
+        }
+        return any.node
+    }
+
+    /// A loop waypoint along a bearing. If the point lands outside green space, try pulling it back towards the
+    /// start before giving up on green: in a long, narrow park most bearings at full distance end up in the streets
+    /// either side, but a slightly smaller loop fits inside.
+    func loopWaypoint(from origin: Coordinate, bearing: Double, metres: Double, start: Int) -> Int? {
+        let strict = options.pavementsOnly
+        let comp = graph.componentOf(start, strict: strict)
+        for f in Router.pullBack {
+            let p = Geo.offset(origin, bearing: bearing, metres: metres * f)
+            if let g = graph.nearestNode(to: p, accept: { [graph] n in
+                graph.componentOf(n, strict: strict) == comp && graph.touchesGreen(n)
+            }), g.distance <= Router.greenSnapMax {
+                return g.node
+            }
+        }
+        return snapWaypoint(Geo.offset(origin, bearing: bearing, metres: metres), near: start)
+    }
+
     // MARK: Loops
 
     func loops(start: Int, target: Double) -> [Route] {
@@ -270,24 +324,32 @@ public final class Router {
         let origin = graph.coordinate(start)
         var cands: [Route] = []
 
-        func attempt(_ bearing: Double, _ side: Double) -> Route? {
+        // Two shapes: a triangle (two waypoints 60 degrees apart) and a broader loop (three waypoints at 0, 45
+        // and 90 degrees). Their perimeters are about 3 and 3.4 times the waypoint distance.
+        let shapes: [(offsets: [Double], perimeter: Double)] = [([0, 60], 3.0), ([0, 45, 90], 3.4)]
+
+        func attempt(_ bearing: Double, _ shape: [Double], _ side: Double) -> Route? {
             var w: [Int] = []
-            for b in [bearing, bearing + 60] {
-                guard let n = snap(Geo.offset(origin, bearing: b, metres: side), near: start) else { return nil }
-                w.append(n)
+            for b in shape {
+                guard let n = loopWaypoint(from: origin, bearing: bearing + b, metres: side, start: start) else {
+                    return nil
+                }
+                if n != start && w.last != n { w.append(n) }
             }
-            guard let steps = route(via: [start, w[0], w[1], start]), !steps.isEmpty else { return nil }
+            guard !w.isEmpty, let steps = route(via: [start] + w + [start]), !steps.isEmpty else { return nil }
             let r = summarise(steps, end: .loop, target: target)
             cands.append(r)
             return r
         }
 
-        for i in 0..<Router.loopBearings {
-            let bearing = Double(i) * 360 / Double(Router.loopBearings)
-            let side = D / 3 / Router.detour
-            if let r = attempt(bearing, side), abs(r.minutes - target) / target > 0.1 {
-                // Once more, rescaled by how far the first try missed.
-                _ = attempt(bearing, side * target / max(r.minutes, 1))
+        for shape in shapes {
+            for i in 0..<Router.loopBearings {
+                let bearing = Double(i) * 360 / Double(Router.loopBearings)
+                let side = D / shape.perimeter / Router.detour
+                if let r = attempt(bearing, shape.offsets, side), abs(r.minutes - target) / target > 0.1 {
+                    // Once more, rescaled by how far the first try missed.
+                    _ = attempt(bearing, shape.offsets, side * target / max(r.minutes, 1))
+                }
             }
         }
         return Router.pick(cands, target: target)
@@ -369,7 +431,7 @@ public final class Router {
             for _ in 0..<2 {
                 let h2 = pow(want / (2 * k), 2) - pow(L / 2, 2)
                 if h2 <= 0 { break }
-                guard let w = snap(Geo.offset(mid, bearing: brg + side, metres: sqrt(h2)), near: start),
+                guard let w = snapWaypoint(Geo.offset(mid, bearing: brg + side, metres: sqrt(h2)), near: start),
                       let steps = route(via: [start, w, node]), !steps.isEmpty else { break }
                 let r = summarise(steps, end: end, target: target)
                 out.append(r)

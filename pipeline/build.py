@@ -230,6 +230,14 @@ def main():
     G.project_edges(edges, proj)
     log(f"{len(edges)} raw edges, {km(edges):.0f} km")
 
+    # Green space from OSM
+    green = [proj.geom(p) for p in explode_polys(O.read_green(osm_path))]
+    hits = G.match_polygons(edges, green)
+    for e, h in zip(edges, hits):
+        e.is_green = bool(h)
+    report["green"] = {"areas": len(green), "edges": int(sum(hits))}
+    log(f"green: {len(green)} areas, {sum(hits)} edges")
+
     # Overlays
     report["layers"] = {}
     prow_lines_xy = []
@@ -345,7 +353,7 @@ def main():
     edge_rows = [(
         i, nid[e.a], nid[e.b], round(e.length_m, 1), round(e.ascent_m, 1), round(e.descent_m, 1),
         e.road_class, e.surface, int(e.road_class != O.PATH), int(e.is_steps), int(e.prow_type > 0),
-        e.prow_type, int(e.is_access_land), int(e.is_trail), int(e.is_coast), e.stiles, e.gates,
+        e.prow_type, int(e.is_access_land), int(e.is_trail), int(e.is_coast), int(e.is_green), e.stiles, e.gates,
         pack.encode_polyline(e.coords),
     ) for i, e in enumerate(kept)]
 
@@ -396,7 +404,7 @@ def main():
     licences = [region["osm"]["licence"]] + [l["licence"] for l in layers] + [s["licence"] for s in used_elevation]
     meta = {
         "region": region["id"], "name": region["name"], "bbox": bbox, "build_date": report["built"],
-        "schema_version": "2", "osm_replication_timestamp": data.header.get("replication_timestamp", ""),
+        "schema_version": "3", "osm_replication_timestamp": data.header.get("replication_timestamp", ""),
         "pavement_rule": pavement_rule, "connector_caps_m": lane_caps,
         "attributions": sorted({" ".join(a.split()) for a in attributions}),
         "licences": sorted(set(licences)),

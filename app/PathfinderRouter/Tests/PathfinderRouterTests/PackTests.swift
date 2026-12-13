@@ -20,15 +20,15 @@ final class PackTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
         let sql = try pipelineSchema() + """
             INSERT INTO nodes VALUES (0, 50.87, 0.01, 10), (1, 50.871, 0.01, 15), (2, 50.872, 0.011, NULL);
-            INSERT INTO edges VALUES (0, 0, 1, 111.2, 5, 0, 0, 2, 0, 0, 1, 1, 0, 1, 0, 1, 2, '_p~iF~ps|U_ulLnnqC'),
-                                     (1, 1, 2, 130, 0, 0, 3, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, '');
+            INSERT INTO edges VALUES (0, 0, 1, 111.2, 5, 0, 0, 2, 0, 0, 1, 1, 0, 1, 0, 1, 1, 2, '_p~iF~ps|U_ulLnnqC'),
+                                     (1, 1, 2, 130, 0, 0, 3, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, 0, '');
             INSERT INTO pois VALUES (0, 'cafe', 'Bean', 50.871, 0.01, 1, 2.0, 'Mo-Su 09:00-17:00', 'n1', NULL, NULL),
                                     (1, 'ruin', NULL, 50.871, 0.01, 1, 2.0, NULL, 'n2', NULL, NULL),
                                     (2, 'pub', NULL, 50.872, 0.011, 2, 0.0, NULL, 'n3', NULL, NULL),
                                     (3, 'place', 'Bodiam Castle', 50.872, 0.011, 2, 40.0, NULL, 'w4', 'castle', 'National Trust');
             INSERT INTO walks VALUES (0, 'Wealdway', 'rwn', NULL, NULL, 1200, '[0,0,0,0]', '["_p~iF~ps|U_ulLnnqC", ""]', 'r1'),
                                      (1, 'Broken', 'lwn', NULL, NULL, 10, '[0,0,0,0]', 'not json', 'r2');
-            INSERT INTO meta VALUES ('region', 'test'), ('schema_version', '2');
+            INSERT INTO meta VALUES ('region', 'test'), ('schema_version', '3');
             """
         var err: UnsafeMutablePointer<CChar>?
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, &err), SQLITE_OK, err.map { String(cString: $0) } ?? "")
@@ -39,7 +39,7 @@ final class PackTests: XCTestCase {
         XCTAssertEqual(g.elevation, [10, 15, 0])
         XCTAssertEqual(g.edges.count, 2)
         XCTAssertEqual(g.edges[0].roadClass, .path)
-        XCTAssertEqual(g.edges[0].flags, [.prow, .trail])
+        XCTAssertEqual(g.edges[0].flags, [.prow, .trail, .green])
         XCTAssertEqual(g.edges[0].stiles, 1)
         XCTAssertEqual(g.edges[0].gates, 2)
         XCTAssertEqual(g.edges[1].roadClass, .lane)
@@ -65,7 +65,7 @@ final class PackTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: path) }
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db, try pipelineSchema() + "INSERT INTO meta VALUES ('schema_version', '1');",
+        XCTAssertEqual(sqlite3_exec(db, try pipelineSchema() + "INSERT INTO meta VALUES ('schema_version', '2');",
                                     nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
         XCTAssertThrowsError(try PackReader.load(path: path)) {

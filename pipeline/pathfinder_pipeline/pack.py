@@ -30,6 +30,7 @@ CREATE TABLE edges (
   is_access_land INTEGER NOT NULL,
   is_trail INTEGER NOT NULL,
   is_coast INTEGER NOT NULL,
+  is_green INTEGER NOT NULL,       -- mostly inside a park, wood, nature reserve, common, heath, meadow or field
   stiles INTEGER NOT NULL,
   gates INTEGER NOT NULL,
   geom TEXT NOT NULL               -- encoded polyline (precision 5), from_node to to_node, ends included
@@ -91,7 +92,7 @@ def write(path: str, nodes, edges, pois, meta: dict, walks=()):
     db = sqlite3.connect(tmp)
     db.executescript(SCHEMA)
     db.executemany("INSERT INTO nodes VALUES (?,?,?,?)", nodes)
-    db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", edges)
+    db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", edges)
     # Rows without subtype and operator get NULLs, so older callers keep working.
     db.executemany("INSERT INTO pois VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    [tuple(r) + (None,) * (11 - len(r)) for r in pois])

@@ -31,7 +31,7 @@ enum Fixture {
         let data = try Data(contentsOf: Repo.file("fixtures/\(name).json"))
         let f = try JSONDecoder().decode(FixtureFile.self, from: data)
         let flagMap: [String: EdgeFlags] = ["prow": .prow, "access": .accessLand, "trail": .trail, "coast": .coast,
-                                            "steps": .steps]
+                                            "steps": .steps, "green": .green]
         let edges = f.edges.map { e in
             Edge(from: e.a, to: e.b, length: e.length, ascent: e.ascent, descent: e.descent,
                  roadClass: RoadClass(rawValue: e.rc)!,

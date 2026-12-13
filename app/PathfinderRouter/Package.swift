@@ -13,5 +13,7 @@ let package = Package(
         .systemLibrary(name: "CSQLite", path: "Sources/CSQLite", providers: [.apt(["libsqlite3-dev"])]),
         .target(name: "PathfinderRouter", dependencies: ["CSQLite"]),
         .testTarget(name: "PathfinderRouterTests", dependencies: ["PathfinderRouter"]),
+        // Command-line tool for checking routes: swift run route <pack> <lat> <lon> <minutes> [kind]
+        .executableTarget(name: "route", dependencies: ["PathfinderRouter"]),
     ]
 )

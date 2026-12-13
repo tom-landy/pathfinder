@@ -57,6 +57,22 @@ final class SearchTests: XCTestCase {
         XCTAssertNil(Router(graph: lane, options: RouterOptions(pavementsOnly: true)).route(via: [0, 1]))
     }
 
+    func testPrefersGreenPath() throws {
+        // A to B: 600 m of alley (path, not green) or 660 m through a park. The park wins: 660 < 600 x 1.2.
+        let lat = [50.80, 50.80, 50.801, 50.799], lon = [0.10, 0.108, 0.104, 0.104]
+        let g = Graph(lat: lat, lon: lon, edges: [
+            Edge(from: 0, to: 2, length: 300), Edge(from: 2, to: 1, length: 300),
+            Edge(from: 0, to: 3, length: 330, flags: .green), Edge(from: 3, to: 1, length: 330, flags: .green),
+        ])
+        let r = Router(graph: g)
+        XCTAssertEqual(r.route(via: [0, 1])?.map(\.edge), [2, 3])
+        let s = r.summarise(r.route(via: [0, 1])!, end: .loop, target: 10)
+        XCTAssertEqual(s.greenShare, 1, accuracy: 1e-9)
+        // Open access land counts as green too.
+        XCTAssertTrue(Edge(from: 0, to: 1, length: 1, flags: .accessLand).isGreenPath)
+        XCTAssertFalse(Edge(from: 0, to: 1, length: 1, roadClass: .quietRoad, flags: .green).isGreenPath)
+    }
+
     func testUnreachableIsNil() throws {
         let g = try Fixture.load("choice")
         XCTAssertNil(Router(graph: g).route(via: [0, 5]))

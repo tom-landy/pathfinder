@@ -44,6 +44,7 @@ class Edge:
     is_access_land: bool = False
     is_trail: bool = False
     is_coast: bool = False
+    is_green: bool = False  # mostly inside a park, wood, nature reserve, common, heath, field...
     stiles: int = 0
     gates: int = 0
     length_m: float = 0.0
@@ -56,7 +57,7 @@ class Edge:
     def attrs(self):
         """Edges merge only when these match."""
         return (self.road_class, self.surface, self.is_steps, self.lane, self.prow_type, self.is_access_land,
-                self.is_trail, self.is_coast)
+                self.is_trail, self.is_coast, self.is_green)
 
 
 class Projector:

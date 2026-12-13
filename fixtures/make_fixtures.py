@@ -3,7 +3,7 @@
     python3 fixtures/make_fixtures.py
 
 Format (JSON): nodes [[lat, lon, elevation]], edges [{a, b, rc, length, ascent, descent, flags, stiles, gates}],
-pois [{type, name, node}]. flags is a list of prow, access, trail, coast, steps. No geometry: edges are straight.
+pois [{type, name, node}]. flags is a list of prow, access, trail, coast, steps, green. No geometry: edges are straight.
 Stdlib only.
 """
 import json
@@ -29,7 +29,8 @@ def edge(nodes, a, b, rc=0, flags=(), stiles=0, gates=0, length=None):
 
 def grid():
     """A 25 x 25 grid of paths 100 m apart, centred on longitude 0 near Lewes so it crosses the meridian.
-    Row 12 is a quiet road with a pavement. The ground rises 2 m per column to the east."""
+    Row 12 is a quiet road with a pavement. The ground rises 2 m per column to the east. North-south paths
+    west of the middle column run through a park (green)."""
     n, step = 25, 100.0
     lat0, lon0 = 50.8737 - 12 * step / 111_320, -12 * step / (111_320 * math.cos(math.radians(50.8737)))
     dlat, dlon = step / 111_320, step / (111_320 * math.cos(math.radians(50.8737)))
@@ -42,7 +43,8 @@ def grid():
                 edges.append(edge(nodes, idx(r, c), idx(r, c + 1), rc=1 if r == 12 else 0,
                                   flags=() if r == 12 else ("prow",)))
             if r + 1 < n:
-                edges.append(edge(nodes, idx(r, c), idx(r + 1, c), flags=("prow",), stiles=1 if c == 5 else 0))
+                edges.append(edge(nodes, idx(r, c), idx(r + 1, c), flags=("prow", "green") if c < 12 else ("prow",),
+                                  stiles=1 if c == 5 else 0))
     pois = [
         {"type": "cafe", "name": "The Corner Café", "node": idx(20, 20)},
         {"type": "cafe", "name": None, "node": idx(4, 4)},           # unnamed: never offered
