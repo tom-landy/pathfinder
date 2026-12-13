@@ -9,7 +9,7 @@ enum WalkMode: String, CaseIterable, Identifiable {
 }
 
 enum DestinationChoice: String, CaseIterable, Identifiable {
-    case cafe, pub, viewpoint, station, pin
+    case cafe, pub, viewpoint, place, station, pin
     var id: String { rawValue }
 
     var label: String {
@@ -17,6 +17,7 @@ enum DestinationChoice: String, CaseIterable, Identifiable {
         case .cafe: return "Café"
         case .pub: return "Pub"
         case .viewpoint: return "Viewpoint"
+        case .place: return "Place"
         case .station: return "Station"
         case .pin: return "Pin"
         }
@@ -27,6 +28,7 @@ enum DestinationChoice: String, CaseIterable, Identifiable {
         case .cafe: return "cup.and.saucer.fill"
         case .pub: return "wineglass.fill"
         case .viewpoint: return "binoculars.fill"
+        case .place: return "building.columns.fill"
         case .station: return "tram.fill"
         case .pin: return "mappin"
         }
@@ -37,6 +39,7 @@ enum DestinationChoice: String, CaseIterable, Identifiable {
         case .cafe: return .cafe
         case .pub: return .pub
         case .viewpoint: return .viewpoint
+        case .place: return .place
         case .station: return .station
         case .pin: return nil
         }
@@ -58,11 +61,29 @@ struct PlanScreen: Hashable, Identifiable {
     func hash(into h: inout Hasher) { h.combine(id) }
 }
 
+/// One sheet at a time on the home screen.
+enum HomeSheet: Identifiable {
+    case settings
+    case walks
+    case place(POI)
+
+    var id: String {
+        switch self {
+        case .settings: return "settings"
+        case .walks: return "walks"
+        case .place(let p): return "place-\(p.id)"
+        }
+    }
+}
+
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Environment(LocationService.self) private var location
 
     @AppStorage(SettingsKey.acceptedDisclaimer) private var acceptedDisclaimer = false
+    @AppStorage(SettingsKey.showWalks) private var showWalks = true
+    @AppStorage(SettingsKey.showPlaces) private var showPlaces = true
+    @AppStorage(SettingsKey.showPaths) private var showPaths = true
 
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     @State private var mapCentre: CLLocationCoordinate2D?
@@ -74,13 +95,23 @@ struct HomeView: View {
     @State private var planning = false
     @State private var errorText: String?
     @State private var screen: PlanScreen?
-    @State private var showSettings = false
+    @State private var sheet: HomeSheet?
+    @State private var box: MapBox?
+    @State private var selectedPlace: Int?
+    @State private var focusedWalk: NamedWalk?
+    @State private var pathLines: [[CLLocationCoordinate2D]] = []
+
+    /// Paths and rights of way are drawn only when zoomed in this far (degrees of latitude across the map).
+    static let pathSpan = 0.03
+    static let maxPathEdges = 700
+    static let maxPlaces = 150
 
     var body: some View {
         NavigationStack {
             MapReader { proxy in
-                Map(position: $camera) {
+                Map(position: $camera, selection: $selectedPlace) {
                     UserAnnotation()
+                    layers
                     if let pin, mode == .destination, destination == .pin {
                         Marker("Destination", systemImage: "mappin", coordinate: pin).tint(.red)
                     }
@@ -96,6 +127,8 @@ struct HomeView: View {
                 }
                 .onMapCameraChange(frequency: .onEnd) { ctx in
                     mapCentre = ctx.region.center
+                    box = MapBox(ctx.region)
+                    updatePaths()
                 }
                 .onTapGesture { point in
                     guard mode == .destination, destination == .pin,
@@ -104,19 +137,43 @@ struct HomeView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { panel }
+            .safeAreaInset(edge: .top) { walkBanner }
             .navigationTitle("Pathfinder")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { startMenu }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { sheet = .walks } label: { Image(systemName: "point.topleft.down.to.point.bottomright.curvepath") }
+                        .accessibilityLabel("Named walks")
+                    layersMenu
+                    Button { sheet = .settings } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
                 }
             }
             .navigationDestination(item: $screen) { s in
                 ResultsView(screen: s)
             }
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(item: $sheet) { s in
+                switch s {
+                case .settings:
+                    SettingsView()
+                case .walks:
+                    WalkListSheet(walks: model.graph?.walks ?? [], near: startCoordinate ?? mapCentre.map(Coordinate.init)) { w in
+                        focus(w)
+                    }
+                case .place(let p):
+                    PlaceSheet(place: p, from: startCoordinate) {
+                        sheet = nil
+                        go(to: .poi(p))
+                    }
+                }
+            }
+            .onChange(of: selectedPlace) {
+                guard let id = selectedPlace, let p = model.places.first(where: { $0.id == id }) else { return }
+                sheet = .place(p)
+                selectedPlace = nil
+            }
+            .onChange(of: showPaths) { updatePaths() }
             .alert("No walk", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
@@ -140,6 +197,93 @@ struct HomeView: View {
 
     private var sussex: MKCoordinateRegion {
         MKCoordinateRegion(center: model.regionCentre.cl, span: MKCoordinateSpan(latitudeDelta: 0.3, longitudeDelta: 0.3))
+    }
+
+    @MapContentBuilder
+    private var layers: some MapContent {
+        if showPaths {
+            ForEach(pathLines.indices, id: \.self) { i in
+                MapPolyline(coordinates: pathLines[i])
+                    .stroke(MapStyleKit.footpath.opacity(0.8), style: StrokeStyle(lineWidth: 2, dash: [5, 3]))
+            }
+        }
+        if showWalks {
+            ForEach(visibleWalks) { w in
+                let lines = model.walkLines[w.id] ?? []
+                ForEach(lines.indices, id: \.self) { i in
+                    MapPolyline(coordinates: lines[i])
+                        .stroke(MapStyleKit.colour(w.network).opacity(focusedWalk == nil || focusedWalk == w ? 0.9 : 0.35),
+                                style: StrokeStyle(lineWidth: focusedWalk == w ? 6 : 3.5, lineCap: .round, lineJoin: .round))
+                }
+            }
+        }
+        if showPlaces {
+            ForEach(visiblePlaces) { p in
+                Marker(p.displayName, systemImage: p.placeSymbol, coordinate: p.coordinate.cl)
+                    .tint(p.placeTint)
+                    .tag(p.id)
+            }
+        }
+    }
+
+    private var visibleWalks: [NamedWalk] {
+        guard let box, let walks = model.graph?.walks else { return [] }
+        return walks.filter { $0.intersects(minLat: box.minLat, minLon: box.minLon, maxLat: box.maxLat, maxLon: box.maxLon) }
+    }
+
+    private var visiblePlaces: [POI] {
+        guard let box else { return [] }
+        return Array(model.places.lazy.filter { box.contains($0.coordinate) }.prefix(Self.maxPlaces))
+    }
+
+    private func updatePaths() {
+        guard showPaths, let box, box.latSpan <= Self.pathSpan, let g = model.graph else {
+            pathLines = []
+            return
+        }
+        guard let ids = g.pathEdges(minLat: box.minLat, minLon: box.minLon, maxLat: box.maxLat, maxLon: box.maxLon,
+                                    limit: Self.maxPathEdges) else {
+            pathLines = []
+            return
+        }
+        pathLines = ids.map { g.edgeCoordinates($0, forward: true).map(\.cl) }
+    }
+
+    private func focus(_ w: NamedWalk) {
+        focusedWalk = w
+        showWalks = true
+        withAnimation { camera = MapFit.position(for: (model.walkLines[w.id] ?? []).flatMap { $0 }) }
+    }
+
+    @ViewBuilder
+    private var walkBanner: some View {
+        if let w = focusedWalk {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2).fill(MapStyleKit.colour(w.network)).frame(width: 5, height: 34)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(w.name).font(.subheadline.bold()).lineLimit(1)
+                    Text("\(MapStyleKit.label(w.network)) · \(Format.distance(w.lengthMetres)) in the county")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { focusedWalk = nil } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .accessibilityLabel("Stop highlighting")
+            }
+            .padding(10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal)
+        }
+    }
+
+    private var layersMenu: some View {
+        Menu {
+            Toggle(isOn: $showWalks) { Label("Named walks", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+            Toggle(isOn: $showPlaces) { Label("Places", systemImage: "building.columns") }
+            Toggle(isOn: $showPaths) { Label("Footpaths (zoom in)", systemImage: "figure.hiking") }
+        } label: {
+            Image(systemName: "square.3.layers.3d")
+        }
+        .accessibilityLabel("Map layers")
     }
 
     private var startMenu: some View {
@@ -240,10 +384,14 @@ struct HomeView: View {
         }
     }
 
-    private func go() {
-        guard let from = startCoordinate else { return }
+    private func go() { go(to: target) }
+
+    private func go(to target: WalkTarget) {
+        guard let from = startCoordinate else {
+            errorText = "Waiting for your location. You can start from the map centre instead (top left)."
+            return
+        }
         let options = RouterOptions.fromDefaults()
-        let target = self.target
         let minutes = self.minutes
         planning = true
         Task {

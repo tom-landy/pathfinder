@@ -69,7 +69,16 @@ POI_RULES = [
     ("station", lambda t: t.get("railway") in ("station", "halt") and t.get("usage") != "industrial"),
     ("bus_stop", lambda t: t.get("highway") == "bus_stop"),
 ]
-AREA_POIS = {"cafe", "pub", "toilets", "viewpoint", "car_park", "station"}
+AREA_POIS = {"cafe", "pub", "toilets", "viewpoint", "car_park", "station", "place"}
+
+# Places worth walking to: castles, abbeys, nature reserves, National Trust and English Heritage sites...
+# Stored as POI type "place" with a subtype. The operator is kept when it is one of these bodies, so the app can
+# badge it. OSM tags the operator on only some of them, so places are found by what they are, not who runs them.
+PLACE_OPERATORS = ("National Trust", "English Heritage", "Woodland Trust", "Wildlife Trust", "RSPB")
+# Things an operator also runs that are not places in themselves.
+NOT_A_PLACE = {"parking", "information", "bench", "toilets", "playground", "cafe", "restaurant", "shop",
+               "waste_basket", "drinking_water", "picnic_table", "fuel"}
+WALK_ROUTES = {"hiking", "foot", "walking"}
 
 STILE = {"stile"}
 GATE = {"gate", "kissing_gate", "swing_gate", "wicket_gate", "hampshire_gate", "lift_gate"}
@@ -81,6 +90,52 @@ def poi_type(tags) -> str | None:
     for name, rule in POI_RULES:
         if rule(tags):
             return name
+    return None
+
+
+def place_operator(t) -> str | None:
+    op = t.get("operator") or ""
+    for name in PLACE_OPERATORS:
+        if name.lower() in op.lower():
+            return op.strip()
+    return None
+
+
+def place_kind(t) -> str | None:
+    """Subtype for a named place to walk to, or None."""
+    if not t.get("name") or t.get("access") in ("private", "no"):
+        return None
+    if t["name"].lower().startswith(("site of ", "former site")):
+        return None  # nothing left to see
+    h, tour, le = t.get("historic"), t.get("tourism"), t.get("leisure")
+    if any(t.get(k) in NOT_A_PLACE for k in ("amenity", "tourism", "leisure")):
+        return None
+    if h in ("abbey", "monastery") or (h == "ruins" and t.get("ruins") in ("abbey", "monastery", "priory")) \
+            or "abbey" in t["name"].lower() and h:
+        return "abbey"
+    if h == "castle" or t.get("castle_type"):
+        return "castle"
+    # Ruins, forts and old houses are everywhere in OSM, down to pump chambers. Keep the notable ones: a
+    # Wikipedia or Wikidata link, a heritage listing, or a tourism tag.
+    if h in ("ruins", "fort", "manor", "windmill") and (
+            t.get("wikidata") or t.get("wikipedia") or t.get("heritage") or t.get("tourism")):
+        return "historic"
+    if tour == "museum":
+        return "museum"
+    if le == "nature_reserve":
+        return "nature_reserve"
+    if le == "park" and ("country park" in t["name"].lower() or t.get("designation") == "country_park"):
+        return "country_park"
+    if le == "garden" and (tour == "attraction" or place_operator(t) or t.get("garden:type") == "botanical"):
+        return "garden"
+    if tour == "attraction":
+        return "attraction"
+    if place_operator(t):
+        if t.get("landuse") == "forest" or t.get("natural") == "wood":
+            return "wood"
+        if t.get("tourism") or t.get("historic") or t.get("leisure") or t.get("landuse") or t.get("natural") \
+                or t.get("boundary") == "protected_area" or t.get("building"):
+            return "estate"
     return None
 
 
@@ -220,6 +275,19 @@ class Poi:
     lat: float
     opening_hours: str | None
     osm: str
+    subtype: str | None = None
+    operator: str | None = None
+
+
+@dataclass
+class WalkRoute:
+    """A named walking route (OSM route relation): National Trails, regional paths, local waymarked walks."""
+    osm_id: int
+    name: str
+    network: str        # iwn, nwn, rwn, lwn or ""
+    operator: str | None
+    ref: str | None
+    way_ids: list[int]
 
 
 @dataclass
@@ -231,6 +299,8 @@ class OsmData:
     excluded: collections.Counter = field(default_factory=collections.Counter)  # (reason, highway) -> count
     no_pavement_roads: list = field(default_factory=list)  # coords of roads left out by the pavement rule
     header: dict = field(default_factory=dict)
+    walks: list[WalkRoute] = field(default_factory=list)
+    way_coords: dict[int, list[tuple[float, float]]] = field(default_factory=dict)  # member ways of walks
 
 
 def _centroid(pts):
@@ -239,9 +309,33 @@ def _centroid(pts):
     return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
 
 
+def _poi(ptype, t, lon, lat, osm) -> Poi:
+    sub = place_kind(t) if ptype == "place" else None
+    return Poi(ptype, t.get("name"), lon, lat, t.get("opening_hours"), osm, sub,
+               place_operator(t) if ptype == "place" else None)
+
+
+def poi_type_or_place(t) -> str | None:
+    return poi_type(t) or ("place" if place_kind(t) else None)
+
+
 def read(path: str, connectors: bool = False) -> OsmData:
-    """Read walkable ways, barriers and POIs. Multipolygon relations (some large car parks) are skipped."""
+    """Read walkable ways, barriers, POIs, places and named walking routes.
+    Relations are read first (walks, and places mapped as multipolygons), then their member ways' geometry is
+    collected in the main pass."""
     out = OsmData()
+    place_rels = []  # (relation id, tags, outer way ids)
+    for o in osmium.FileProcessor(path, osmium.osm.RELATION):
+        t = o.tags
+        ways = [m.ref for m in o.members if m.type == "w"]
+        if t.get("type") == "route" and t.get("route") in WALK_ROUTES and t.get("name") and ways:
+            out.walks.append(WalkRoute(o.id, t.get("name"), t.get("network", ""), t.get("operator"), t.get("ref"),
+                                       ways))
+        elif t.get("type") in ("multipolygon", "boundary") and place_kind(t):
+            outer = [m.ref for m in o.members if m.type == "w" and m.role in ("outer", "")]
+            if outer:
+                place_rels.append((o.id, dict(t), outer))
+    want = {w for r in out.walks for w in r.way_ids} | {w for _, _, ws in place_rels for w in ws}
     reader = osmium.io.Reader(path, osmium.osm.osm_entity_bits.NOTHING)
     h = reader.header()
     out.header = {
@@ -259,12 +353,13 @@ def read(path: str, connectors: bool = False) -> OsmData:
             if kind:
                 out.barrier_nodes[o.id] = kind
                 out.barrier_coords[o.id] = (o.location.lon, o.location.lat)
-            ptype = poi_type(o.tags)
+            ptype = poi_type_or_place(o.tags)
             if ptype:
-                out.pois.append(Poi(ptype, o.tags.get("name"), o.location.lon, o.location.lat,
-                                    o.tags.get("opening_hours"), f"n{o.id}"))
+                out.pois.append(_poi(ptype, o.tags, o.location.lon, o.location.lat, f"n{o.id}"))
         elif o.is_way():
             t = o.tags
+            if o.id in want:
+                out.way_coords[o.id] = [(n.location.lon, n.location.lat) for n in o.nodes if n.location.valid()]
             if "highway" in t:
                 reason, rc, lane = classify_way(t, connectors)
                 if rc is None:
@@ -288,10 +383,15 @@ def read(path: str, connectors: bool = False) -> OsmData:
                                             t.get("highway") == "steps",
                                             DESIGNATION.get(t.get("designation", ""), 0),
                                             lane, t.get("highway"), foot in FOOT_YES))
-            ptype = poi_type(t)
+            ptype = poi_type_or_place(t)
             if ptype in AREA_POIS:
                 pts = [(n.location.lon, n.location.lat) for n in o.nodes if n.location.valid()]
                 if pts:
                     lon, lat = _centroid(pts)
-                    out.pois.append(Poi(ptype, t.get("name"), lon, lat, t.get("opening_hours"), f"w{o.id}"))
+                    out.pois.append(_poi(ptype, t, lon, lat, f"w{o.id}"))
+    for rid, t, outer in place_rels:
+        pts = [p for w in outer for p in out.way_coords.get(w, [])]
+        if pts:
+            lon, lat = _centroid(pts)
+            out.pois.append(_poi("place", t, lon, lat, f"r{rid}"))
     return out

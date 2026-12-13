@@ -79,21 +79,37 @@ public enum PackReader {
             geometry.append(text(s, 14) ?? "")
         }
 
+        var meta: [String: String] = [:]
+        try each("SELECT key, value FROM meta") { s in
+            if let k = text(s, 0) { meta[k] = text(s, 1) ?? "" }
+        }
+        guard let version = Int(meta["schema_version"] ?? ""), version >= 2 else {
+            throw PackError.badData("this pack is from an older pipeline (schema \(meta["schema_version"] ?? "?")). Rebuild it")
+        }
+
         var pois: [POI] = []
-        try each("SELECT id, type, name, lat, lon, node_id, opening_hours FROM pois ORDER BY id") { s in
+        try each("SELECT id, type, name, lat, lon, node_id, opening_hours, subtype, operator FROM pois ORDER BY id") { s in
             guard let t = text(s, 1), let kind = POIKind(rawValue: t) else { return }  // types the app doesn't use
             let node = Int(sqlite3_column_int64(s, 5))
             guard node >= 0, node < n else { return }
             pois.append(POI(id: Int(sqlite3_column_int64(s, 0)), kind: kind, name: text(s, 2),
                             coordinate: Coordinate(lat: sqlite3_column_double(s, 3), lon: sqlite3_column_double(s, 4)),
-                            node: node, openingHours: text(s, 6)))
+                            node: node, openingHours: text(s, 6), subtype: text(s, 7), operatorName: text(s, 8)))
         }
 
-        var meta: [String: String] = [:]
-        try each("SELECT key, value FROM meta") { s in
-            if let k = text(s, 0) { meta[k] = text(s, 1) ?? "" }
+        var walks: [NamedWalk] = []
+        try each("SELECT id, name, network, operator, ref, length_m, geom FROM walks ORDER BY id") { s in
+            guard let name = text(s, 1), let geom = text(s, 6), let data = geom.data(using: .utf8),
+                  let encoded = try? JSONDecoder().decode([String].self, from: data) else { return }
+            let pieces = encoded.map { Geo.decodePolyline($0) }.filter { $0.count >= 2 }
+            guard !pieces.isEmpty else { return }
+            walks.append(NamedWalk(id: Int(sqlite3_column_int64(s, 0)), name: name,
+                                   network: NamedWalk.Network(rawValue: text(s, 2) ?? "") ?? .other,
+                                   operatorName: text(s, 3), ref: text(s, 4),
+                                   lengthMetres: sqlite3_column_double(s, 5), pieces: pieces))
         }
 
-        return Graph(lat: lat, lon: lon, elevation: ele, edges: edges, geometry: geometry, pois: pois, meta: meta)
+        return Graph(lat: lat, lon: lon, elevation: ele, edges: edges, geometry: geometry, pois: pois, walks: walks,
+                     meta: meta)
     }
 }

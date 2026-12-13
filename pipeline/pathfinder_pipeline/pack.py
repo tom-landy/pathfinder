@@ -36,15 +36,30 @@ CREATE TABLE edges (
 );
 CREATE TABLE pois (
   id INTEGER PRIMARY KEY,
-  type TEXT NOT NULL,              -- cafe, pub, toilets, bench, viewpoint, car_park, station, bus_stop, stile, gate
-                                   -- stiles and gates are only those on a graph edge
+  type TEXT NOT NULL,              -- cafe, pub, toilets, bench, viewpoint, car_park, station, bus_stop, place,
+                                   -- stile, gate. Stiles and gates are only those on a graph edge
   name TEXT,
   lat REAL NOT NULL,
   lon REAL NOT NULL,
   node_id INTEGER NOT NULL,        -- nearest graph node
   snap_m REAL NOT NULL,            -- distance to that node
   opening_hours TEXT,              -- raw OSM value, NULL if not mapped
-  osm TEXT NOT NULL                -- n123 or w456
+  osm TEXT NOT NULL,               -- n123, w456 or r789
+  subtype TEXT,                    -- places only: castle, abbey, historic, museum, nature_reserve, country_park,
+                                   -- garden, attraction, wood, estate
+  operator TEXT                    -- places only, when run by the National Trust, English Heritage, Woodland Trust,
+                                   -- a Wildlife Trust or the RSPB
+);
+CREATE TABLE walks (               -- named walking routes from OSM route relations, for drawing on the map
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  network TEXT NOT NULL,           -- iwn international, nwn national, rwn regional, lwn local, or empty
+  operator TEXT,
+  ref TEXT,
+  length_m REAL NOT NULL,          -- the part inside the region
+  bbox TEXT NOT NULL,              -- JSON [min_lon, min_lat, max_lon, max_lat]
+  geom TEXT NOT NULL,              -- JSON list of encoded polylines (precision 5), one per continuous piece
+  osm TEXT NOT NULL                -- r123
 );
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -67,7 +82,7 @@ def encode_polyline(coords, precision=5) -> str:
     return "".join(out)
 
 
-def write(path: str, nodes, edges, pois, meta: dict):
+def write(path: str, nodes, edges, pois, meta: dict, walks=()):
     """Write the pack to path.part, then move it into place, so a failed build never leaves a half pack."""
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".part"
@@ -77,7 +92,10 @@ def write(path: str, nodes, edges, pois, meta: dict):
     db.executescript(SCHEMA)
     db.executemany("INSERT INTO nodes VALUES (?,?,?,?)", nodes)
     db.executemany("INSERT INTO edges VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", edges)
-    db.executemany("INSERT INTO pois VALUES (?,?,?,?,?,?,?,?,?)", pois)
+    # Rows without subtype and operator get NULLs, so older callers keep working.
+    db.executemany("INSERT INTO pois VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                   [tuple(r) + (None,) * (11 - len(r)) for r in pois])
+    db.executemany("INSERT INTO walks VALUES (?,?,?,?,?,?,?,?,?)", walks)
     db.executemany("INSERT INTO meta VALUES (?,?)",
                    [(k, v if isinstance(v, str) else json.dumps(v)) for k, v in meta.items()])
     db.execute("CREATE INDEX pois_type ON pois(type)")

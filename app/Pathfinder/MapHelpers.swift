@@ -24,7 +24,8 @@ extension Route {
     var kindLabel: String {
         switch end {
         case .loop: return "Back to the start"
-        case .poi(let p): return label(for: p.kind)
+        case .poi(let p): return p.kind == .place ? [p.placeLabel, p.operatorName].compactMap { $0 }.joined(separator: " · ")
+                                                  : label(for: p.kind)
         case .point: return "To the place you picked"
         }
     }

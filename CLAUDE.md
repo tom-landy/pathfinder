@@ -37,13 +37,15 @@ Sources:
    - Barriers: a locked gate, a gate with private/no access, or a fence/wall/hedge node without foot=yes blocks the way. Stiles and gates are counted per edge.
    - The build reports how many rights of way pieces end up cut off from the rest of the network, and how many km of tracks have no sign that walkers may use them, so the effect on rural routes can be checked.
    - Points of interest: cafés, pubs, toilets, benches, viewpoints, car parks, stiles, gates.
+   - Places to walk to: castles, abbeys, notable historic sites, museums, nature reserves, country parks, attractions, and National Trust, English Heritage, Woodland Trust, Wildlife Trust and RSPB sites, with the operator kept for a badge.
+   - Named walking routes (OSM route relations) for drawing on the map.
 2. **Public rights of way** from the highway authority, under OGL v3.0. Use it to mark graph edges as rights of way by buffer matching (20 m for East Sussex, set per region; lines that only cross an edge don't count). Don't add council paths that are missing from OSM: their position is only good to tens of metres. For England and Wales, rowmaps.com republishes 149 authorities' data as GeoJSON in one consistent format; use that, with each authority's own download recorded in the region config as the upstream source. East Sussex data is refreshed every six months. Brighton and Hove is a separate authority and needs its own entry. See docs/data-sources-uk.md.
 3. **Natural England CRoW access layer** (GeoJSON). Mark edges and areas that are open access land.
 4. **Natural England National Trails** (OGL). Mark edges on the South Downs Way and other trails.
 5. **Coast.** King Charles III England Coast Path route and coastal margin (Natural England), and the Wales Coast Path (Natural Resources Wales, OGL). Mark coast path edges, and treat the coastal margin as access land.
 6. **Elevation.** Use the most accurate open source for each area: Environment Agency LIDAR Composite DTM 1 m (OGL) for England, falling back to OS Terrain 50 where LIDAR has gaps. Sample elevation along each edge (every 10 to 20 m), not only at its ends, so simplified geometry does not lose climb.
 
-Output tables: nodes (id, lat, lon, elevation), edges (from, to, length_m, ascent_m, surface class, is_prow, is_access_land, is_trail, is_coast, is_road), pois (type, name, lat, lon, nearest node), meta (sources, build date, licences).
+Output tables: nodes (id, lat, lon, elevation), edges (from, to, length_m, ascent_m, surface class, is_prow, is_access_land, is_trail, is_coast, is_road), pois (type, name, lat, lon, nearest node, and for places a subtype and operator), walks (named walking routes from OSM, for the map), meta (sources, build date, licences).
 
 Size budget: under 40 MB per county. Simplify geometry and drop dead ends shorter than 20 m that have no POI.
 

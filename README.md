@@ -84,14 +84,16 @@ SQLite, about 8 MB for East Sussex (budget 40 MB). Full schema with comments in 
   - ascent and descent are for travel from `from_node` to `to_node`; going the other way they swap.
   - `road_class`: 0 path, 1 quiet road with pavement, 2 busier road with pavement, 3 short lane without pavement, 4 short stretch of fast road without pavement.
   - `geom` is an encoded polyline (precision 5).
-- `pois(type, name, lat, lon, node_id, snap_m, opening_hours, osm)`: cafés, pubs, toilets, benches, viewpoints, car parks, stations, bus stops, plus stiles and gates that sit on a graph edge. Destination POIs are pinned into the graph, so `node_id` is the point on the path nearest the POI. `opening_hours` is the raw OSM value.
+- `pois(type, name, lat, lon, node_id, snap_m, opening_hours, osm, subtype, operator)`: cafés, pubs, toilets, benches, viewpoints, car parks, stations, bus stops, places, plus stiles and gates that sit on a graph edge. Destination POIs are pinned into the graph, so `node_id` is the point on the path nearest the POI. `opening_hours` is the raw OSM value.
+  - Places (`type = 'place'`) are castles, abbeys, notable historic sites (only those with a Wikipedia or Wikidata link or a heritage listing), museums, nature reserves, country parks, gardens, attractions, and anything run by the National Trust, English Heritage, Woodland Trust, a Wildlife Trust or the RSPB. `subtype` says which; `operator` is set when OSM tags one of those bodies, which it often doesn't (Bodiam Castle has no operator tag). Places are not pinned: they get the nearest node within 1.5 km, because big areas like nature reserves have no single entrance. Duplicates with the same name within 1.5 km, and parts like "Battle Abbey Dormitory", are dropped. East Sussex: 149 places.
+- `walks(name, network, operator, ref, length_m, bbox, geom, osm)`: named walking routes from OSM route relations (route=hiking, foot or walking), for drawing on the map. National Trails, regional paths like the Wealdway and Vanguard Way, and local waymarked walks, about 20 of them National Trust walks. `geom` is a JSON list of encoded polylines, one per continuous piece inside the region. East Sussex: 52 walks, 865 km. Schema version 2; the app refuses older packs.
 - `meta(key, value)`: build date, OSM timestamp, pavement rule and caps, attributions, licences.
 
 ## Current East Sussex build
 
 From `pipeline/out/east-sussex-report.json`, connectors rule:
 
-- 65,754 nodes, 80,816 edges, 8,050 km, 10,609 POIs, 8.1 MB. Build takes about 50 seconds.
+- 65,754 nodes, 80,816 edges, 8,050 km, 10,758 POIs (149 places), 52 named walks, 8.2 MB. Build takes about 50 seconds.
 - 3,007 km of edges are rights of way (2,247 km footpath, 633 km bridleway, 53 km restricted byway, 75 km byway open to all traffic).
 - 1,337 km of lanes without a pavement and 69 km of fast road without a pavement, all in short stretches between junctions.
 - The largest connected network is 6,736 km, and holds 2,488 km of the council's 3,544 km of rights of way.

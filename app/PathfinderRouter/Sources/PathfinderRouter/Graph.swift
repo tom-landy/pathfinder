@@ -60,7 +60,7 @@ public struct Edge: Sendable {
 }
 
 public enum POIKind: String, Sendable, CaseIterable, Codable {
-    case cafe, pub, viewpoint, station, toilets, bench, carPark = "car_park", busStop = "bus_stop", stile, gate
+    case cafe, pub, viewpoint, station, place, toilets, bench, carPark = "car_park", busStop = "bus_stop", stile, gate
 
     /// Unnamed cafés, pubs and stations are not offered as destinations.
     public var needsName: Bool { self == .cafe || self == .pub || self == .station }
@@ -73,14 +73,21 @@ public struct POI: Sendable, Hashable, Identifiable {
     public var coordinate: Coordinate
     public var node: Int
     public var openingHours: String?
+    /// Places only: castle, abbey, historic, museum, nature_reserve, country_park, garden, attraction, wood, estate.
+    public var subtype: String?
+    /// Places only, when run by the National Trust, English Heritage, Woodland Trust, a Wildlife Trust or the RSPB.
+    public var operatorName: String?
 
-    public init(id: Int, kind: POIKind, name: String?, coordinate: Coordinate, node: Int, openingHours: String? = nil) {
+    public init(id: Int, kind: POIKind, name: String?, coordinate: Coordinate, node: Int, openingHours: String? = nil,
+                subtype: String? = nil, operatorName: String? = nil) {
         self.id = id
         self.kind = kind
         self.name = name
         self.coordinate = coordinate
         self.node = node
         self.openingHours = openingHours
+        self.subtype = subtype
+        self.operatorName = operatorName
     }
 
     public var displayName: String {
@@ -90,6 +97,7 @@ public struct POI: Sendable, Hashable, Identifiable {
         case .pub: return "Pub"
         case .viewpoint: return "Viewpoint"
         case .station: return "Station"
+        case .place: return "Place"
         case .toilets: return "Toilets"
         case .bench: return "Bench"
         case .carPark: return "Car park"
@@ -97,6 +105,51 @@ public struct POI: Sendable, Hashable, Identifiable {
         case .stile: return "Stile"
         case .gate: return "Gate"
         }
+    }
+}
+
+/// A named walking route (National Trail, regional path, local waymarked walk), for drawing on the map.
+public struct NamedWalk: Sendable, Identifiable, Hashable {
+    public enum Network: String, Sendable {
+        case international = "iwn", national = "nwn", regional = "rwn", local = "lwn", other = ""
+    }
+
+    public var id: Int
+    public var name: String
+    public var network: Network
+    public var operatorName: String?
+    public var ref: String?
+    public var lengthMetres: Double
+    /// min lon, min lat, max lon, max lat
+    public var bbox: (Double, Double, Double, Double)
+    /// Continuous pieces of the route inside the region.
+    public var pieces: [[Coordinate]]
+
+    public init(id: Int, name: String, network: Network, operatorName: String? = nil, ref: String? = nil,
+                lengthMetres: Double, pieces: [[Coordinate]]) {
+        self.id = id
+        self.name = name
+        self.network = network
+        self.operatorName = operatorName
+        self.ref = ref
+        self.lengthMetres = lengthMetres
+        self.pieces = pieces
+        let all = pieces.joined()
+        bbox = (all.map(\.lon).min() ?? 0, all.map(\.lat).min() ?? 0, all.map(\.lon).max() ?? 0, all.map(\.lat).max() ?? 0)
+    }
+
+    public static func == (a: NamedWalk, b: NamedWalk) -> Bool { a.id == b.id }
+    public func hash(into h: inout Hasher) { h.combine(id) }
+
+    public func intersects(minLat: Double, minLon: Double, maxLat: Double, maxLon: Double) -> Bool {
+        !(bbox.2 < minLon || bbox.0 > maxLon || bbox.3 < minLat || bbox.1 > maxLat)
+    }
+
+    /// Straight-line distance from p to the nearest point of the route's drawn vertices.
+    public func distance(from p: Coordinate) -> Double {
+        var best = Double.infinity
+        for piece in pieces { for c in piece { best = min(best, Geo.distance(p, c)) } }
+        return best
     }
 }
 
@@ -109,6 +162,7 @@ public final class Graph: Sendable {
     /// Encoded polyline per edge, from -> to, ends included. Empty means a straight line.
     let geometry: [String]
     public let pois: [POI]
+    public let walks: [NamedWalk]
     public let meta: [String: String]
 
     // Adjacency in compressed rows: neighbours of node n are adjStart[n] ..< adjStart[n+1].
@@ -127,7 +181,7 @@ public final class Graph: Sendable {
     public var nodeCount: Int { lat.count }
 
     public init(lat: [Double], lon: [Double], elevation: [Double]? = nil, edges: [Edge], geometry: [String]? = nil,
-                pois: [POI] = [], meta: [String: String] = [:]) {
+                pois: [POI] = [], walks: [NamedWalk] = [], meta: [String: String] = [:]) {
         precondition(lat.count == lon.count)
         let n = lat.count
         self.lat = lat
@@ -136,6 +190,7 @@ public final class Graph: Sendable {
         self.edges = edges
         self.geometry = geometry ?? Array(repeating: "", count: edges.count)
         self.pois = pois
+        self.walks = walks
         self.meta = meta
 
         var degree = [Int32](repeating: 0, count: n + 1)
@@ -204,6 +259,30 @@ public final class Graph: Sendable {
             pts = [coordinate(Int(e.from)), coordinate(Int(e.to))]
         }
         return forward ? pts : pts.reversed()
+    }
+
+    /// Edges with at least one end inside the box, for drawing the path network. Only paths and rights of way
+    /// (roads are on the base map already). Returns nil when there are more than `limit`, so the caller can ask
+    /// the user to zoom in rather than draw a random subset.
+    public func pathEdges(minLat: Double, minLon: Double, maxLat: Double, maxLon: Double, limit: Int) -> [Int]? {
+        var out = Set<Int>()
+        for i in SpatialGrid.index(minLat)...SpatialGrid.index(maxLat) {
+            for j in SpatialGrid.index(minLon)...SpatialGrid.index(maxLon) {
+                guard let ids = grid.cells[SpatialGrid.key(i, j)] else { continue }
+                for id in ids {
+                    let n = Int(id)
+                    guard lat[n] >= minLat, lat[n] <= maxLat, lon[n] >= minLon, lon[n] <= maxLon else { continue }
+                    for k in Int(adjStart[n])..<Int(adjStart[n + 1]) {
+                        let e = Int(adjEdge[k])
+                        if edges[e].roadClass == .path || edges[e].flags.contains(.prow) {
+                            out.insert(e)
+                            if out.count > limit { return nil }
+                        }
+                    }
+                }
+            }
+        }
+        return out.sorted()
     }
 
     /// Nearest node to a point, optionally limited to nodes that pass `accept`. Searches up to about 3 km.

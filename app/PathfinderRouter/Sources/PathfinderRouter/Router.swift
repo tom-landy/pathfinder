@@ -17,8 +17,9 @@ public struct RouterOptions: Sendable, Hashable {
 
 public enum WalkTarget: Sendable, Hashable {
     case loop
-    case kind(POIKind)            // café, pub, viewpoint, station
+    case kind(POIKind)            // café, pub, viewpoint, station, place
     case point(Coordinate)        // a place picked on the map
+    case poi(POI)                 // one particular place, picked on the map
 }
 
 public enum RouteEnd: Sendable, Hashable {
@@ -131,6 +132,11 @@ public final class Router {
             (routes, note) = try destinations(start: snap.node, target: target, kind: kind)
         case .point(let p):
             (routes, note) = try toPoint(start: snap.node, target: target, point: p)
+        case .poi(let p):
+            guard graph.componentOf(p.node, strict: strict) == graph.componentOf(snap.node, strict: strict) else {
+                throw PlanError.noRoute
+            }
+            (routes, note) = toNode(start: snap.node, target: target, node: p.node, end: .poi(p))
         }
         guard !routes.isEmpty else { throw PlanError.noRoute }
         for i in routes.indices { routes[i].id = i + 1 }
@@ -333,8 +339,12 @@ public final class Router {
 
     func toPoint(start: Int, target: Double, point: Coordinate) throws -> ([Route], String?) {
         guard let node = snap(point, near: start) else { throw PlanError.noRoute }
+        return toNode(start: start, target: target, node: node, end: .point(point))
+    }
+
+    func toNode(start: Int, target: Double, node: Int, end: RouteEnd) -> ([Route], String?) {
         let L = Geo.distance(graph.coordinate(start), graph.coordinate(node))
-        var cands = towards(start: start, node: node, end: .point(point), straight: L, target: target)
+        var cands = towards(start: start, node: node, end: end, straight: L, target: target)
         for i in cands.indices { cands[i].longerThanTarget = cands[i].minutes > target * 1.1 }
         let picked = Router.pick(cands, target: target)
         let note = picked.first.flatMap { r in

@@ -117,7 +117,8 @@ struct BenchmarkView: View {
     @State private var lines: [String] = []
     @State private var running = false
 
-    static let samples: [(String, Coordinate)] = [
+    // nonisolated: read from the background task that runs the benchmark, not from the view.
+    nonisolated static let samples: [(String, Coordinate)] = [
         ("Lewes", Coordinate(lat: 50.8737, lon: 0.0089)),
         ("Alfriston", Coordinate(lat: 50.8063, lon: 0.1579)),
         ("Seaford", Coordinate(lat: 50.7710, lon: 0.1020)),

@@ -146,6 +146,34 @@ final class PlanTests: XCTestCase {
         for r in res.routes { XCTAssertEqual(Geo.distance(r.coordinates.last!, p), 0, accuracy: 1) }
     }
 
+    func testWalkToOnePlace() throws {
+        let p = POI(id: 99, kind: .place, name: "Grid Castle", coordinate: graph.coordinate(Fixture.gridNode(18, 18)),
+                    node: Fixture.gridNode(18, 18), subtype: "castle", operatorName: "National Trust")
+        let res = try Router(graph: graph).plan(from: centre, minutes: 60, to: .poi(p))
+        XCTAssertFalse(res.routes.isEmpty)
+        for r in res.routes {
+            XCTAssertEqual(r.end, .poi(p))
+            XCTAssertEqual(Geo.distance(r.coordinates.last!, p.coordinate), 0, accuracy: 1)
+        }
+    }
+
+    func testPathEdgesInBox() throws {
+        // A 300 m box around the centre: 4 x 4 nodes, all edges are paths except row 12 (a road).
+        let c = graph.coordinate(Fixture.gridNode(12, 12)), d = graph.coordinate(Fixture.gridNode(15, 15))
+        let edges = graph.pathEdges(minLat: c.lat - 1e-6, minLon: c.lon - 1e-6, maxLat: d.lat + 1e-6, maxLon: d.lon + 1e-6,
+                                    limit: 1000)!
+        XCTAssertFalse(edges.contains { graph.edges[$0].roadClass != .path && !graph.edges[$0].flags.contains(.prow) })
+        // Every path edge between two nodes in the box is there.
+        let inBox = Set((12...15).flatMap { r in (12...15).map { Fixture.gridNode(r, $0) } })
+        let expected = graph.edges.indices.filter {
+            let e = graph.edges[$0]
+            return inBox.contains(Int(e.from)) && inBox.contains(Int(e.to)) && e.roadClass == .path
+        }
+        XCTAssertTrue(Set(expected).isSubset(of: Set(edges)))
+        XCTAssertNil(graph.pathEdges(minLat: c.lat - 0.01, minLon: c.lon - 0.01, maxLat: c.lat + 0.01,
+                                     maxLon: c.lon + 0.01, limit: 10))
+    }
+
     func testOutsideNetwork() {
         let far = Coordinate(lat: 51.5, lon: -0.12)
         XCTAssertThrowsError(try Router(graph: graph).plan(from: far, minutes: 60, to: .loop)) {

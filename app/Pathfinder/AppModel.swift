@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Observation
 import PathfinderRouter
@@ -17,6 +18,9 @@ final class AppModel {
 
     var pack: PackState = .loading
     private(set) var graph: Graph?
+    /// Places to walk to (castles, reserves, National Trust...), and named walks ready for drawing.
+    private(set) var places: [POI] = []
+    private(set) var walkLines: [Int: [[CLLocationCoordinate2D]]] = [:]
 
     func loadPack() async {
         guard graph == nil else { return }
@@ -28,6 +32,10 @@ final class AppModel {
             let path = url.path
             let g = try await Task.detached(priority: .userInitiated) { try PackReader.load(path: path) }.value
             graph = g
+            places = g.pois.filter { $0.kind == .place }
+            walkLines = Dictionary(uniqueKeysWithValues: g.walks.map { w in
+                (w.id, w.pieces.map { $0.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) } })
+            })
             pack = .ready
         } catch {
             pack = .failed(String(describing: error))

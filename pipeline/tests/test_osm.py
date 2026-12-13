@@ -78,6 +78,38 @@ class Barriers(unittest.TestCase):
         self.assertEqual(O.poi_type(tags), "viewpoint")
 
 
+class Places(unittest.TestCase):
+    def test_kinds(self):
+        k = O.place_kind
+        self.assertEqual(k({"name": "Bodiam Castle", "historic": "castle"}), "castle")
+        self.assertEqual(k({"name": "Battle Abbey", "historic": "castle", "castle_type": "defensive"}), "abbey")
+        self.assertEqual(k({"name": "Rye Harbour", "leisure": "nature_reserve"}), "nature_reserve")
+        self.assertEqual(k({"name": "Seaford Museum", "tourism": "museum"}), "museum")
+        self.assertEqual(k({"name": "Poohsticks Bridge", "tourism": "attraction"}), "attraction")
+        self.assertEqual(k({"name": "Hollybush Wood", "natural": "wood", "operator": "National Trust"}), "wood")
+
+    def test_not_places(self):
+        k = O.place_kind
+        self.assertIsNone(k({"historic": "castle"}))  # no name
+        self.assertIsNone(k({"name": "Pump chamber", "historic": "ruins"}))  # not notable
+        self.assertEqual(k({"name": "Priory", "historic": "ruins", "wikidata": "Q1"}), "historic")
+        self.assertIsNone(k({"name": "NT car park", "amenity": "parking", "operator": "National Trust"}))
+        self.assertIsNone(k({"name": "Info", "tourism": "information", "operator": "National Trust"}))
+        self.assertIsNone(k({"name": "Private Castle", "historic": "castle", "access": "private"}))
+        self.assertIsNone(k({"name": "Site of the Old Mill", "historic": "ruins", "wikidata": "Q2"}))
+        self.assertIsNone(k({"name": "Town Park", "leisure": "park"}))
+        self.assertEqual(k({"name": "Crowborough Country Park", "leisure": "park"}), "country_park")
+
+    def test_operator(self):
+        self.assertEqual(O.place_operator({"operator": "National Trust"}), "National Trust")
+        self.assertEqual(O.place_operator({"operator": "Sussex Wildlife Trust"}), "Sussex Wildlife Trust")
+        self.assertIsNone(O.place_operator({"operator": "Lewes District Council"}))
+
+    def test_named_places_are_pois_but_amenities_win(self):
+        self.assertEqual(O.poi_type_or_place({"name": "Castle Café", "amenity": "cafe", "historic": "castle"}), "cafe")
+        self.assertEqual(O.poi_type_or_place({"name": "Lewes Castle", "historic": "castle"}), "place")
+
+
 class Centroid(unittest.TestCase):
     def test_closed_way_counts_first_vertex_once(self):
         square = [(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)]

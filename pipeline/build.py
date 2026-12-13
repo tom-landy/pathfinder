@@ -29,6 +29,67 @@ from pathfinder_pipeline.elevation import Terrain50
 
 # Points of interest worth pinning into the graph. Stiles and gates are barriers and come from the edges.
 PIN_TYPES = {"cafe", "pub", "toilets", "bench", "viewpoint", "car_park", "station", "bus_stop"}
+# Places (castles, nature reserves, estates) are often big areas whose middle is far from any path, so they are not
+# pinned onto an edge: they get the nearest kept node within this distance.
+PLACE_SNAP_MAX_M = 1500
+PLACE_MERGE_M = 1500
+NETWORK_ORDER = {"iwn": 0, "nwn": 1, "rwn": 2, "lwn": 3}
+
+
+def dedupe_places(places, proj):
+    """One place per name nearby: a castle mapped as both a node and an area, or an estate in several parts,
+    becomes one. Keeps the one with an operator, then relations and areas over nodes, and carries the operator
+    over from a duplicate if the kept one has none."""
+    if not places:
+        return []
+    xy = proj.xy([(p.lon, p.lat) for p in places])
+    by_name = collections.defaultdict(list)
+    for i, p in enumerate(places):
+        by_name[" ".join(p.name.lower().split())].append(i)
+    out = []
+    for idx in by_name.values():
+        idx.sort(key=lambda i: (places[i].operator is None, "rwn".index(places[i].osm[0]), places[i].osm))
+        kept = []
+        for i in idx:
+            near = [k for k in kept if np.hypot(*(xy[i] - xy[k])) <= PLACE_MERGE_M]
+            if not near:
+                kept.append(i)
+            elif places[near[0]].operator is None and places[i].operator:
+                places[near[0]].operator = places[i].operator
+        out += [places[i] for i in kept]
+    # Parts of a bigger place ("Battle Abbey Dormitory", "Lewes Castle - Shell Keep") are dropped when the whole
+    # place is nearby.
+    pos = {id(p): xy[i] for i, p in enumerate(places)}
+    names = [(" ".join(p.name.lower().split()), p) for p in out]
+    parts = set()
+    for n, p in names:
+        for m, q in names:
+            if p is not q and len(m) < len(n) and n.startswith(m + " ") or (p is not q and n.startswith(m + " -")):
+                if np.hypot(*(pos[id(p)] - pos[id(q)])) <= PLACE_MERGE_M:
+                    parts.add(id(p))
+    return [p for p in out if id(p) not in parts]
+
+
+def walk_rows(data, proj):
+    """Named walking routes: member ways merged into continuous pieces, simplified, clipped to what the extract
+    holds (routes that leave the county keep only their part inside it)."""
+    rows = []
+    for w in sorted(data.walks, key=lambda w: (NETWORK_ORDER.get(w.network, 4), w.name)):
+        lines = [data.way_coords[i] for i in w.way_ids if len(data.way_coords.get(i, [])) >= 2]
+        if not lines:
+            continue
+        merged = shapely.line_merge(shapely.MultiLineString(lines))
+        parts = list(merged.geoms) if hasattr(merged, "geoms") else [merged]
+        length = sum(proj.geom(g).length for g in parts)
+        if length < 500:
+            continue
+        parts = [shapely.simplify(g, 0.00004) for g in parts]  # about 3 to 4 m
+        allc = np.concatenate([np.asarray(g.coords) for g in parts])
+        bbox = [round(float(v), 5) for v in (allc[:, 0].min(), allc[:, 1].min(), allc[:, 0].max(), allc[:, 1].max())]
+        rows.append((len(rows), w.name, w.network, w.operator, w.ref, round(length),
+                     json.dumps(bbox), json.dumps([pack.encode_polyline(list(g.coords)) for g in parts]),
+                     f"r{w.osm_id}"))
+    return rows
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -310,6 +371,22 @@ def main():
             lon, lat = data.barrier_coords[barrier_ids[b]]
             poi_rows.append((len(poi_rows), data.barrier_nodes[barrier_ids[b]], None, round(lat, 6), round(lon, 6),
                              nid[node_keys[n]], round(float(d), 1), None, f"n{barrier_ids[b]}"))
+    places = dedupe_places([p for p in data.pois if p.type == "place"], proj)
+    if places and nid:
+        node_keys = list(nid)
+        tree = STRtree(shapely.points(proj.xy([coord_of[n] for n in node_keys])))
+        ppts = shapely.points(proj.xy([(p.lon, p.lat) for p in places]))
+        (pi, ni), pd = tree.query_nearest(ppts, return_distance=True, all_matches=False)
+        for i, n, d in zip(pi, ni, pd):
+            p = places[i]
+            if d > PLACE_SNAP_MAX_M:
+                dropped_pois["place_far_from_network"] += 1
+                continue
+            poi_rows.append((len(poi_rows), "place", p.name, round(p.lat, 6), round(p.lon, 6), nid[node_keys[n]],
+                             round(float(d), 1), p.opening_hours, p.osm, p.subtype, p.operator))
+    report["places"] = dict(collections.Counter(r[9] for r in poi_rows if r[1] == "place"))
+    walks = walk_rows(data, proj)
+    report["walks"] = {"count": len(walks), "km": round(sum(r[5] for r in walks) / 1000)}
     report["pois"] = dict(collections.Counter(r[1] for r in poi_rows))
     report["pois_dropped"] = dict(dropped_pois)
 
@@ -319,14 +396,14 @@ def main():
     licences = [region["osm"]["licence"]] + [l["licence"] for l in layers] + [s["licence"] for s in used_elevation]
     meta = {
         "region": region["id"], "name": region["name"], "bbox": bbox, "build_date": report["built"],
-        "schema_version": "1", "osm_replication_timestamp": data.header.get("replication_timestamp", ""),
+        "schema_version": "2", "osm_replication_timestamp": data.header.get("replication_timestamp", ""),
         "pavement_rule": pavement_rule, "connector_caps_m": lane_caps,
         "attributions": sorted({" ".join(a.split()) for a in attributions}),
         "licences": sorted(set(licences)),
     }
     out_path = os.path.join(args.out, f"{region['id']}.sqlite")
-    pack.write(out_path, nodes, edge_rows, poi_rows, meta)
-    report["pack"] = {"nodes": len(nodes), "edges": len(edge_rows), "pois": len(poi_rows),
+    pack.write(out_path, nodes, edge_rows, poi_rows, meta, walks)
+    report["pack"] = {"nodes": len(nodes), "edges": len(edge_rows), "pois": len(poi_rows), "walks": len(walks),
                       "size_mb": round(os.path.getsize(out_path) / 1e6, 2)}
     with open(os.path.join(args.out, f"{region['id']}-report.json"), "w") as f:
         json.dump(report, f, indent=2)

@@ -22,10 +22,13 @@ final class PackTests: XCTestCase {
             INSERT INTO nodes VALUES (0, 50.87, 0.01, 10), (1, 50.871, 0.01, 15), (2, 50.872, 0.011, NULL);
             INSERT INTO edges VALUES (0, 0, 1, 111.2, 5, 0, 0, 2, 0, 0, 1, 1, 0, 1, 0, 1, 2, '_p~iF~ps|U_ulLnnqC'),
                                      (1, 1, 2, 130, 0, 0, 3, 1, 1, 1, 0, 0, 0, 0, 1, 0, 0, '');
-            INSERT INTO pois VALUES (0, 'cafe', 'Bean', 50.871, 0.01, 1, 2.0, 'Mo-Su 09:00-17:00', 'n1'),
-                                    (1, 'ruin', NULL, 50.871, 0.01, 1, 2.0, NULL, 'n2'),
-                                    (2, 'pub', NULL, 50.872, 0.011, 2, 0.0, NULL, 'n3');
-            INSERT INTO meta VALUES ('region', 'test');
+            INSERT INTO pois VALUES (0, 'cafe', 'Bean', 50.871, 0.01, 1, 2.0, 'Mo-Su 09:00-17:00', 'n1', NULL, NULL),
+                                    (1, 'ruin', NULL, 50.871, 0.01, 1, 2.0, NULL, 'n2', NULL, NULL),
+                                    (2, 'pub', NULL, 50.872, 0.011, 2, 0.0, NULL, 'n3', NULL, NULL),
+                                    (3, 'place', 'Bodiam Castle', 50.872, 0.011, 2, 40.0, NULL, 'w4', 'castle', 'National Trust');
+            INSERT INTO walks VALUES (0, 'Wealdway', 'rwn', NULL, NULL, 1200, '[0,0,0,0]', '["_p~iF~ps|U_ulLnnqC", ""]', 'r1'),
+                                     (1, 'Broken', 'lwn', NULL, NULL, 10, '[0,0,0,0]', 'not json', 'r2');
+            INSERT INTO meta VALUES ('region', 'test'), ('schema_version', '2');
             """
         var err: UnsafeMutablePointer<CChar>?
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, &err), SQLITE_OK, err.map { String(cString: $0) } ?? "")
@@ -43,9 +46,31 @@ final class PackTests: XCTestCase {
         XCTAssertEqual(g.edges[1].flags, [.steps, .coast])
         XCTAssertEqual(g.edgeCoordinates(0, forward: true).count, 2)
         XCTAssertEqual(g.edgeCoordinates(1, forward: false), [g.coordinate(2), g.coordinate(1)])
-        XCTAssertEqual(g.pois.map(\.kind), [.cafe, .pub])  // unknown types dropped
+        XCTAssertEqual(g.pois.map(\.kind), [.cafe, .pub, .place])  // unknown types dropped
         XCTAssertEqual(g.pois[0].openingHours, "Mo-Su 09:00-17:00")
+        XCTAssertEqual(g.pois[2].subtype, "castle")
+        XCTAssertEqual(g.pois[2].operatorName, "National Trust")
+        XCTAssertNil(g.pois[0].operatorName)
         XCTAssertEqual(g.meta["region"], "test")
+        XCTAssertEqual(g.walks.count, 1)  // the broken one is skipped
+        XCTAssertEqual(g.walks[0].name, "Wealdway")
+        XCTAssertEqual(g.walks[0].network, .regional)
+        XCTAssertEqual(g.walks[0].pieces.count, 1)  // the empty piece is skipped
+        XCTAssertEqual(g.walks[0].pieces[0].count, 2)
+        XCTAssertEqual(g.walks[0].bbox.0, -120.95, accuracy: 1e-9)
+    }
+
+    func testOldPackRefused() throws {
+        let path = NSTemporaryDirectory() + "pack-\(UUID().uuidString).sqlite"
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, try pipelineSchema() + "INSERT INTO meta VALUES ('schema_version', '1');",
+                                    nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        XCTAssertThrowsError(try PackReader.load(path: path)) {
+            XCTAssertTrue("\($0)".contains("older pipeline"), "\($0)")
+        }
     }
 
     func testMissingFileThrows() {
@@ -86,7 +111,8 @@ final class BenchmarkTests: XCTestCase {
         for strict in [false, true] {
             for (name, p) in Self.samples {
                 for (minutes, target) in [(60.0, WalkTarget.loop), (60, .kind(.cafe)), (120, .kind(.pub)),
-                                          (90, .kind(.viewpoint)), (120, .loop)] {
+                                          (90, .kind(.viewpoint)), (120, .loop),
+                                          (90, .kind(.place))] {
                     t0 = Date()
                     let router = Router(graph: g, options: RouterOptions(pavementsOnly: strict))
                     let res = try? router.plan(from: p, minutes: minutes, to: target)

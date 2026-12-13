@@ -8,6 +8,9 @@ enum SettingsKey {
     static let pavementsOnly = "pavementsOnly"
     static let units = "units"
     static let acceptedDisclaimer = "acceptedDisclaimer"
+    static let showWalks = "showWalks"
+    static let showPlaces = "showPlaces"
+    static let showPaths = "showPaths"
 }
 
 enum Units: String, CaseIterable, Identifiable {
